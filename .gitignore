@@ -46,6 +46,11 @@ whisker_server.db-wal
 whisker_server_*.db*
 whisker_client*.db*
 .whisker_active_client
+.whisker_watermark.json
+whisker.attn
+whisker.attn.tmp
+whisker_inbox.log
+whisker_watcher.log
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
