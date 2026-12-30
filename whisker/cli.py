@@ -1118,10 +1118,13 @@ Usage:
       Show client configuration and home server status
 
   {base} remove [-u USER] [-s SERVER] [--db DB_FILE]
-      Delete a local client database file
+      Delete a local client database file (keeps .<user>_<server>.secret so historical messages remain readable)
 
   {base} setup-fcm
       Run Firebase / FCM OAuth2 setup tool
+
+  {base} watch [-u USER] [-s SERVER] [-c CONTACT] [--db DB_FILE] [--directory DIR] [--timeout SEC] [--attn-file PATH]
+      Block on SSE and atomically write whisker.attn on new host messages (event-driven agent wake-up)
 
   {base} mcp [--directory DIR]
       Start Whisker Model Context Protocol (MCP) Server for AI agents
@@ -1263,6 +1266,15 @@ def main():
                 print("Please install it with: pip install requests")
                 sys.exit(1)
             raise
+
+    elif cmd in ['watch', 'watcher']:
+        from whisker.watcher import main as run_watcher
+        orig_argv = sys.argv
+        try:
+            sys.argv = [get_cmd_prog(cmd)] + orig_argv[2:]
+            run_watcher()
+        finally:
+            sys.argv = orig_argv
 
     elif cmd in ['mcp', 'mcp-server']:
         parser = argparse.ArgumentParser(prog=get_cmd_prog(cmd), description="Start Whisker Model Context Protocol (MCP) Server")

@@ -39,20 +39,16 @@ The system consists of three primary components:
   - Maintains guest client profiles and active messaging threads.
 - **Real-Time Messaging & Historical Chain Sync**:
   - Bidirectional text chat with approved guest clients.
-  - Automatically syncs complete message history chains using `previousMessageId` links and `/api/host?message_id=` queries when receiving new message event notifications.
+  - Automatically syncs complete message history chains using `previousMessageId` links and `POST /api/host` (`action: "get_message"`, `message_id` in JSON body) when receiving new message event notifications.
   - Message status delivery indicators and thread organization.
 
-### 2.3 Settings Modal UI & Configuration
-- **Home Server Field**:
-  - Text input field labeled **"Home Server Address"** (e.g., `https://whisker-tunnel.local`).
-- **Home Server Access Key Box**:
-  - Info textbox displaying the auto-generated **Home Server Access Key** (local private access key).
-  - Includes a quick "Copy" action to copy the key to the system clipboard.
-- **FCM Push Token Box**:
-  - Info textbox displaying the current **FCM Push Token**.
-  - Includes a quick "Copy" action to copy the token to the system clipboard for server registration.
-- **Simplified Scope**:
-  - Obsolete settings elements are removed in favor of a clean, streamlined setup.
+### 2.3 Home Server Configuration UI (Multi-Server Cards)
+- **Per-Server Cards**: Each configured Home Server is managed via its own server card and edit dialog (no single-server global Settings screen).
+- **Fields & Actions**:
+  - **Home Server Address** (`serverUrl`) and resolved **Server Name** (fetched from the server).
+  - Server enable/disable toggle (sends `POST /api/host` `{ "action": "host_offline" }` when disabled).
+  - Role/approval indicator (`ADMIN` / `COMPANION` / `PENDING`), `Calls ON/OFF` (`allow_direct_calls`), and `Widget ON/OFF` (`allow_widget`) toggles.
+  - **Home Server Access Key** and **FCM Push Token** registration/status management.
 
 ---
 
@@ -63,78 +59,64 @@ The system consists of three primary components:
 - **Data Persistence**:
   - Primary: SQLite database engine (`sqlite3` / `better-sqlite3`).
   - Fallback: Graceful in-memory data store if SQLite native drivers are unavailable.
-- **Database Schema**:
-  - `requests`: Guest UUID, client name, request reason, status (`PENDING` / `APPROVED`), token, timestamp.
-  - `invites`: Single-use invite code, reserved client name, used flag (`0`/`1`), timestamp.
-  - `messages`: Message ID (`id`), Client UUID (`client_uuid`), sender (`guest`/`host`), message text (`message_text`), file path (`file_path`), timestamp (`timestamp`), previous message ID (`previous_message_id`).
-  - `host_events`: Event ID, event type (`visitor`, `message`, `call`, `invite_claimed`), JSON payload, timestamp.
-  - `settings`: Key-value configuration pairs (including host access PIN and FCM push token).
+- **Database Schema (`whisker/db.py`)**:
+  - `requests`: `uuid` (PK), `name`, `reason`, `status` (`PENDING` / `APPROVED`), `token`, `created_at`, `client_type` (default `'WEB'`, supports `'WEB'`, `'CLI'`, `'EMBED'`, `'MCP'`, `'MOBILE'`), `server_address` (default `'local'`), `remote_uuid`, `remote_token`, `push_token`, `target_host_uuid`.
+  - `hosts`: `uuid` (PK), `username`, `pin_token`, `push_token`, `is_admin`, `status`, `created_at`, `allow_direct_calls` (default `0`), `allow_widget` (default `1`).
+  - `client_host_approvals`: `client_uuid`, `host_uuid` (composite PK).
+  - `invites`: `code` (PK), `name`, `used` (`0`/`1`), `created_at`, `host_uuid`.
+  - `messages`: `id` (PK), `client_uuid`, `host_uuid`, `sender` (`guest`/`phone`), `text`, `file_path`, `created_at`, `previous_message_id`, `is_encrypted` (`0`/`1`).
+  - `host_events`: `id` (PK), `type`, `payload`, `created_at`, `host_uuid`.
+  - `guest_events`: `id` (PK), `client_uuid`, `type`, `payload`, `created_at`, `host_uuid`.
+  - `client_presence`: `uuid` (PK), `is_online` (`0`/`1`), `last_seen`.
+  - `client_status_logs`: `id` (INTEGER PK AUTOINCREMENT), `uuid`, `status`, `timestamp`.
+  - `settings`: `key` (PK), `value` (including `server_name`, `server_uuid`, `server_pub_key`, `admin_password`, `files_storage_path`, and FCM service account config).
 
-### 3.2 Two-Endpoint REST Architecture & Host API (`/api/host`)
-Whisker implements a consolidated, high-efficiency Two-Endpoint REST model for host synchronization and actions. Rather than issuing multiple fragmented HTTP requests or embedding parameters in URLs, host communication is streamlined strictly into:
+### 3.2 Strict Two-Endpoint JSON API (`/api/public` & `/api/host`)
+Whisker enforces a strict Two-Endpoint API model. URL query parameters on any `/api/*` route return **`400 Bad Request`**, `GET /api/host` returns **`405 Method Not Allowed`**, and all legacy `/api/*` routes return **`404 Not Found`**.
 
-1. **`POST /api/host` (Unified Host Sync & Action Dispatcher with Clean URL + JSON Body)**:
-   - **Access**: Host Auth (`Authorization: Bearer <HOME_SERVER_ACCESS_KEY>`)
-   - **Strict Body Parameter Rule**: All query parameters are abolished. Parameters such as `fcm_hash`, `eventId`, `message_id`, etc., flow exclusively through the JSON request body.
+1. **`POST /api/host` (Unified Host, Admin, Guest & Signaling Dispatcher)**:
+   - **Access**: Host Bearer token (`Authorization: Bearer <pin_token>`), Admin token (`admin_login`), or guest `uuid`/`token` in JSON body depending on action.
    - **Actions**:
-     - `action: "sync"` (or empty): Combines host identity (`me`), pending server events (`events`), connected client presence statuses (`clients`), invites, and FCM configuration (`fcm`) into a single round-trip.
-       - **JSON Body**:
-         ```json
-         {
-           "action": "sync",
-           "fcm_hash": "<cached_fcm_hash>",
-           "eventId": "<optional_event_id>"
-         }
-         ```
-       - **ETag & Hash Caching**: When `fcm_hash` in the request body matches the server's current configuration, the server returns `fcm: {"hash": "<hash>", "unchanged": true}`, saving bandwidth.
-     - `action: "register_mobile"`: Pairs or registers mobile host credentials with the Home Server (`username`, `pin_token`, `push_token`). First device automatically initializes the server and gains Admin status; companion devices register as `PENDING` and notify the admin. (Legacy route `POST /api/register_mobile` is completely abolished and returns 404).
-     - `action: "get_message"`: Fetches a single message from the message chain by ID (`message_id`).
-     - `action: "ack"`: Acknowledges and clears processed events from the server queue (`eventId`).
-     - `action: "register_push"`: Registers or updates the mobile app's FCM push token with the server (`push_token`).
-     - `action: "direct_calls"`: Toggles visitor direct calling permission (`allow_direct_calls: true/false`).
-     - `action: "widget_access"`: Toggles embedded visitor widget access (`allow_widget: true/false`).
-     - `action: "create_invite"`: Creates single-use guest invite links and codes (`reserved_name`).
-     - `action: "delete_invite"`: Revokes an active invite code (`code`).
-     - `action: "delete_client"`: Removes an approved guest client or companion host (`client_uuid`).
-     - `action: "response"`: Dispatches signaling, chat messages, call accepts/hangup, or approval decisions (`type`, `payload`, `target_uuid`).
+     - `sync` / `status` / `ping`: Combined identity (`me`), pending events (`events`), clients, invites, and FCM config (supports `fcm_hash` unchanged shortcut).
+     - `register_mobile` / `register`: Pairs or registers mobile host credentials (`username`, `pin_token`, `push_token`, `public_key`).
+     - `get_message` / `message_lookup`: Fetches a single message by `message_id`.
+     - `messages` / `get_messages`: Retrieves message history for a client UUID or host.
+     - `events` / `stream`: Opens the SSE event stream for host or guest (`Accept: text/event-stream`).
+     - `ack` / `clear_event`: Acknowledges processed host events (`eventId`).
+     - `host_offline` / `disconnect` / `offline`: Marks host immediately offline (clearing `host_last_seen` and active streams).
+     - `register_push` / `update_push`, `fcm_config`, `upload_sa` / `upload_service_account`: Push token and FCM service account management.
+     - `direct_calls` / `allow_direct_calls`, `widget_access` / `allow_widget`: Per-host visitor toggles.
+     - `create_invite` / `invite`, `delete_invite` / `revoke_invite`, `invites` / `get_invites`: Single-use invite management.
+     - `approve_host` / `reject_host`, `approve_client` / `reject_client`, `delete_client` / `remove_client` / `remove_contact` / `delete_host`, `transfer_admin` / `switch_admin`: Approval and admin controls.
+     - `admin_login`, `admin_logout`, `admin_overview`, `admin_config` / `save_config`: Web Admin Console (`/admin`) authentication and configuration.
+     - `claim_remote_invite`: Cross-server mobile peer invite claim.
+     - `file_upload` / `upload`, `file_download` / `download` / `file`: Token-authenticated file upload and download under `files_storage_path` (default `/data/files`).
+     - `call_status` / `call_state`: Active call session lookup.
+     - `response` / `chat_message` / `message` / `call` / `signal` / `hangup` / `registration_response` / `mobile_pairing_response`: Messaging, approvals, and WebRTC signaling.
+   - **Message Encryption Fields**: Encrypted chat messages use `text` (Base64 `IV[12] || Ciphertext || Tag[16]`) paired with `is_encrypted: true`.
 
-2. **`GET /api/host` (Fallback GET Sync)**:
-   - Also supported for backwards compatibility or lightweight checks, delegating to the unified sync builder.
-
-3. **E2EE Readiness**:
-   - Message payloads within `events` and responses natively support optional cryptographic envelope fields (`cipher_text`, `encryption_type`, `key_id`, `public_key`) alongside standard plaintext fields for seamless forward compatibility with end-to-end encryption.
-
-### 3.3 Public Discovery & Guest Endpoints (`/api/public` & `/api/*`)
-1. **`GET /api/public` (Unified Public Discovery & Health)**:
-   - **Access**: Public Unauthenticated
-   - **Purpose**: Consolidated discovery endpoint combining server health, mobile app presence, direct calling rules, admin initialization status, and list of available direct hosts.
-   - **Response Structure**:
-     ```json
-     {
-       "status": "ok",
-       "server_name": "Home Base",
-       "version": "1.0.0",
-       "initialized": true,
-       "admin_paired": true,
-       "host_connected": true,
-       "allow_direct_calls": true,
-       "direct_call_hosts": ["Host Name"],
-       "available_hosts": [ { "uuid": "...", "name": "Host Name", "online": true } ],
-       "fcm_configured": true
-     }
-     ```
-
-2. **Guest Operations & WebRTC Signaling**:
-   - `POST /api/register`: Submits a visitor access request (`uuid`, `name`, `reason`).
-   - `POST /api/claim_invite`: Claims a single-use invite code to receive guest credentials.
-   - `GET /api/messages`: Retrieves message history for an approved guest (`uuid`, `token`).
-   - `GET /api/message`: Retrieves specific message details by ID with previous message chain link.
-   - `POST /api/message`: Delivers a guest chat message or media attachment (supports optional E2EE fields: `cipher_text`, `encryption_type`, `key_id`).
-   - `POST /api/call`: Submits a WebRTC call offer SDP.
-   - `POST /api/signal`: Submits WebRTC ICE candidate signals.
-   - `POST /api/hangup`: Submits a call hangup signal.
-   - `GET /api/events`: SSE stream for guest clients to receive real-time host replies.
-   - `GET /api/guest/events`: Polling endpoint for guest/federated clients.
+### 3.3 Public Discovery & Guest Endpoints
+1. **`GET /api/public` (Unauthenticated Discovery & Health, no query string)**:
+   ```json
+   {
+     "status": "ok",
+     "server_name": "Home Base",
+     "version": "0.1.0",
+     "sa_configured": true,
+     "push_configured": true,
+     "host_connected": true,
+     "host_reachable": true,
+     "allow_direct_calls": true,
+     "direct_call_hosts": ["Host Name"],
+     "available_hosts": [ { "uuid": "...", "name": "Host Name", "online": true } ],
+     "server_uuid": "srv_<hex>",
+     "public_key": "srv_<hex>"
+   }
+   ```
+2. **`POST /api/public` (Unauthenticated Guest Entry Actions)**:
+   - `action: "claim_invite"` / `"claim"`: Claims a single-use invite code (`code`, `client_type`, `public_key`, optional `name`).
+   - `action: "register"` / `"register_visitor"`: Submits a visitor access request (`uuid`, `name`, `reason`, `public_key`).
+   - Any other body returns the same discovery payload as `GET /api/public`.
 
 ---
 
@@ -159,32 +141,24 @@ Whisker implements a consolidated, high-efficiency Two-Endpoint REST model for h
 
 ## 5. Whisker Python CLI (`whisker`) Requirements
 
-### 5.1 Local Persistence & Multi-Connection CLI Engine
-- **Storage**: Manages client configuration in a local SQLite database (`whisker.db`).
-- **Database Tables**:
-  - `connections`: `id` (INTEGER PK), `name` (TEXT), `uuid` (TEXT UNIQUE), `token` (TEXT), `server_url` (TEXT), `host_uuid` (TEXT), `host_name` (TEXT), `is_active` (INTEGER), `created_at` (INTEGER).
-  - `config`: Legacy key-value table kept in sync with the active connection for backwards compatibility.
-- **Connection Resolution**: Automatically resolves targets by connection ID (`#1`), host name (exact or substring), client UUID, or host UUID.
+### 5.1 Local Persistence & Per-Profile CLI Storage
+- **Storage**: Each `(username, server_name)` pairing is stored in its own SQLite database file (`whisker_client_<username>_<server_name>.db`) with a matching private key file (`.<username>_<server_name>.secret`, mode `0600`).
+- **Database Table**: `config` key-value table storing credentials and server metadata for that profile.
+- **Profile Resolution**: When a single client DB exists in the working directory it is auto-selected; otherwise disambiguate with `-u <user>`, `-s <server>`, or `--db <file>`.
 
 ### 5.2 Commands & Workflows
-1. `whisker init <invite_url>`:
-   - Parses the Home Server URL and single-use invite code from the invite URL or prompt.
-   - Calls `POST /api/claim_invite` on the Home Server to retrieve client credentials (`uuid`, `token`, `name`, `host_uuid`, `host_name`).
-   - Saves the connection into the `connections` table in `whisker.db` and marks it as the active default connection.
-2. `whisker connections` (aliases: `contacts`, `list`, `conns`):
-   - Lists all configured paired host connections in a formatted table displaying active status indicator, connection ID, host name, client name, UUID, and server URL.
-3. `whisker switch <id|name|uuid>` (aliases: `use`, `select`):
-   - Switches the active default host connection.
-4. `whisker remove <id|name|uuid>` (aliases: `delete`, `disconnect`):
-   - Removes a saved paired host connection from local storage.
-5. `whisker send [-c <contact>] <message>`:
-   - Delivers a text message to the active host or targeted contact via `POST /api/message`.
-6. `whisker call [-c <contact>]`:
-   - Initiates a WebRTC call offer to the active host or targeted contact via `POST /api/call`.
-7. `whisker listen [-c <contact>] [--all]`:
-   - Listens to live SSE events from `GET /api/events`. Supports listening to the active connection, a specific targeted contact (`-c`), or across all saved connections simultaneously (`--all`).
-8. `whisker info [-c <contact>]`:
-   - Displays client configuration and queries Home Server `GET /api/public` to check mobile app reachability and push status.
+1. `whisker server --name <NAME> [--port PORT] [--db DB_FILE] [--admin-password PWD]`: Starts the Home Server (default admin password fallback: `admin`).
+2. `whisker init <invite_url> [--name USER] [--server SERVER] [--db DB_FILE]`: Claims an invite via `POST /api/public` (`action: "claim_invite"`), generating/reusing `.<user>_<server>.secret` and creating `whisker_client_<user>_<server>.db`.
+3. `whisker clients` *(aliases: `client`, `list-clients`, `dbs`)*: Lists local client databases in the current directory. (`connections` and `switch` are legacy informational aliases only.)
+4. `whisker remove [-u USER] [-s SERVER] [--db DB_FILE]` *(aliases: `delete`, `disconnect`)*: Deletes the local `.db` file while **intentionally keeping** `.<user>_<server>.secret` so historical encrypted messages remain readable.
+5. `whisker send [-u USER] [-s SERVER] [-c CONTACT] [--db DB_FILE] <message>`: Sends an E2EE text message via `POST /api/host` (`action: "message"`).
+6. `whisker send-file [-u USER] [-s SERVER] [-c CONTACT] [--db DB_FILE] <file_path>`: Uploads and sends a file or photo via `POST /api/host` (`action: "file_upload"`).
+7. `whisker call [-u USER] [-s SERVER] [-c CONTACT] [-v DEV] [-a DEV] [--save-streams] [--db DB_FILE]`: Initiates a WebRTC A/V call via `POST /api/host` (`action: "call"`).
+8. `whisker listen [-u USER] [-s SERVER] [-c CONTACT] [-v DEV] [-a DEV] [--save-streams] [--all] [--storage-dir DIR] [--db DB_FILE]`: Listens on SSE (`POST /api/host` `action: "events"`), auto-downloads incoming files (default `./downloads`), and auto-answers calls.
+9. `whisker watch [-u USER] [-s SERVER] [-c CONTACT] [--db DB_FILE] [--directory DIR] [--timeout SEC] [--attn-file PATH]` *(also `whisker-watch` / `python3 -m whisker.watcher`)*: Event-driven SSE watcher that atomically writes `whisker.attn` and exits on new host messages to wake AI agent harnesses.
+10. `whisker info [-u USER] [-s SERVER] [-c CONTACT] [--db DB_FILE]`: Displays client configuration and queries `GET /api/public` for server reachability and push status.
+11. `whisker setup-fcm`: Runs the interactive Firebase / FCM OAuth2 service account setup tool.
+12. `whisker mcp [--directory DIR]`: Starts the zero-dependency JSON-RPC 2.0 stdio MCP server.
 
 ---
 
@@ -232,7 +206,7 @@ As part of the roadmap for supporting multiple mobile apps on a single Home Serv
 - The implementation data model and routing logic supports direct connections (messaging/calling) between different mobile apps on the same Home Server, as well as cross-server federation.
 
 ### 8.5 Identified Edge Cases & Architectural Adjustments
-1. **Unauthenticated FCM Registration (Edge Case)**: Secondary mobile apps submit their FCM token during the pairing request (`/api/register_mobile`) before approval.
+1. **Unauthenticated FCM Registration (Edge Case)**: Secondary mobile apps submit their FCM token during the pairing request (`POST /api/host` with `action: "register_mobile"`) before approval.
 2. **Data Model Restructuring**: The Home Server's database utilizes a dedicated `hosts` table (`host_uuid`, `username`, `pin_token`, `push_token`, `is_admin`, `status`) to replace global single-host settings entries.
 3. **Routing Relationships**: The `requests`, `messages`, and `events` tables include `host_uuid` foreign keys to support multi-host isolation and targeted routing.
 4. **Admin Single Point of Failure**: If the sole Admin mobile app is uninstalled or disconnected permanently, the Home Server can be reset or a secondary host promoted via CLI.
@@ -270,9 +244,9 @@ Whisker supports full-duplex messaging, media transfer, and WebRTC audio/video c
    - When connecting mobile apps across different Home Servers, Home Server A acts as a client on Home Server B and vice versa, establishing a symmetric bidirectional channel.
    - **Invite Mechanism**: Connection uses the same invite structure as standard visitors (`http://<remote-server-address>/invite/<invite-code>`).
    - **Claim Flow**: The local mobile app enters or scans the invite URL via the **Connect Peer via Invite** dialog (`POST /api/host` with action `claim_remote_invite` or direct client claim). The local client claims the invite on the remote server, obtaining a guest `uuid` and `token` alongside the remote server's address.
-   - **Outbound Signaling & Messaging**: When messaging or calling a remote mobile peer, the local app issues HTTP requests (`POST /api/message`, `POST /api/call`, `POST /api/signal`, `POST /api/hangup`) directly to the remote server's API endpoints using the claimed guest credentials.
-   - **Inbound Event Polling & Push**: Remote events from the peer server are fetched via `/api/guest/events?uuid=<guest_uuid>` and synced into the local Room database.
-   - **UI Representation**: In both mobile apps, the contact card and chat header display `📱 Mobile App`, the remote Home Server name and address (e.g. `Office (http://100.64.0.5:3000)`), and a subtle `🔀 Indirect` indicator.
+   - **Outbound Signaling & Messaging**: When messaging or calling a remote mobile peer, the local app issues `POST /api/host` requests (`action`: `"message"`, `"call"`, `"signal"`, `"hangup"`) directly to the remote server using the claimed guest credentials.
+   - **Inbound Event Streaming & Sync**: Remote events from the peer server are received via `POST /api/host` (`action: "events"` / `"messages"`) and synced into the local Room database.
+   - **UI Representation**: In both mobile apps, the contact card and chat header display the `📱 Mobile` badge and the remote Home Server name and address (e.g. `Office (http://100.64.0.5:3000)`).
 
 ### 9.2 Zero Inter-Server Background Traffic & On-Demand Architecture
 - **Strictly Event-Driven / On-Demand**: Home Servers never continuously ping, poll, or broadcast to other Home Servers. There are zero background heartbeats, synchronization cycles, or gossip protocols between servers.
@@ -281,12 +255,15 @@ Whisker supports full-duplex messaging, media transfer, and WebRTC audio/video c
 - **Infinite Scalability ($O(1)$ Overhead)**: Because servers operate in complete isolation without global discovery or mesh maintenance, global server capacity scales infinitely with zero performance degradation regardless of the total number of deployed Whisker instances.
 
 ### 9.3 Mobile UI Indicator Rules
-- **Peer Type Badge**:
-  - `📱 MOBILE APP` (Purple `#8B5CF6`) for paired mobile applications / companion apps.
-  - `💻 WEB / CLI` (Blue `#3B82F6`) for web visitors and scriptable CLI agents.
-- **Home Server Location Badge**:
-  - `🏠 local` (Teal `#064E3B` / `#6EE7B7`) when `serverAddress` is empty or `"local"`.
-  - `🌐 <server_address>` (Navy `#1E3A8A` / `#93C5FD`) when connected to an external Home Server.
+- **Peer Type Badges** (`GatewayUi.kt`):
+  - `📱 Mobile` (Purple `#8B5CF6`) for paired mobile applications / companion apps.
+  - `🤖 MCP` (Amber `#F59E0B`) for MCP AI agent clients (`🤖 MCP AGENT` in pending approvals, `🤖 MCP Agent` in chat header).
+  - `⌨️ CLI` (Emerald `#10B981`) for scriptable CLI clients.
+  - `🌐 Embed` (Cyan `#06B6D4`) for embedded widget visitors (`🌐 EMBED WIDGET` in pending approvals, `🌐 Embed Widget` in chat header).
+  - `💻 Web` (Blue `#3B82F6`) for web portal visitors.
+- **Home Server Attribution**:
+  - Contacts display `🏠 <server_name>` (or `Remote Server` when no paired local server matches) and expand to show `HOME SERVER: <name> (<address>)`.
+  - *(Note: inside the expanded contact card detail row, `CLIENT TYPE:` currently renders `"Mobile App Peer"`, `"CLI Client"`, or falls through to `"Web Client"`.)*
 - **Actions Available**:
   - Direct **💬 Chat** button opening the encrypted message stream for that specific peer.
   - Direct **📞 Call** button initiating a peer-to-peer WebRTC video/audio call.
@@ -318,7 +295,7 @@ To ensure robust call state transitions and prevent desynchronized call states (
 
 2. **Whisker Web Client (`whisker/index.html`)**:
    - Maintains a scoped `currentCallId` in the global application state.
-   - Generates `call_id` in `initiateCall` and forwards it in the initial `POST /api/call` request.
+   - Generates `call_id` in `initiateCall` and forwards it in the initial `POST /api/host` (`action: "call"`) request.
    - Filters SSE signaling events (`webrtc_call_answer`, `webrtc_ice_candidate`, `webrtc_call_hangup`) against `currentCallId`.
    - Resets `currentCallId` and closes WebRTC tracks/peer connection on call hangup, decline, or window unload.
 
@@ -337,17 +314,18 @@ To ensure robust call state transitions and prevent desynchronized call states (
 - **Transport**: JSON-RPC 2.0 stdio (newline-delimited JSON). Standard output is reserved strictly for JSON-RPC messages; all debug and runtime logging is routed to standard error (`stderr`).
 - **Zero-Dependency Core**: Implemented purely using the Python standard library, ensuring compatibility across all Python 3.8+ environments without external package dependencies.
 - **Capabilities**:
-  - `tools`: 9 tools (`whisker_list_clients`, `whisker_init`, `whisker_info`, `whisker_send_message`, `whisker_get_messages`, `whisker_poll_events`, `whisker_initiate_call`, `whisker_remove_client`, `whisker_server_status`).
+  - `tools`: **10** tools (`whisker_list_clients`, `whisker_init`, `whisker_info`, `whisker_send_message`, `whisker_get_messages`, `whisker_wait_new_messages`, `whisker_poll_events`, `whisker_initiate_call`, `whisker_remove_client`, `whisker_server_status`).
   - `resources`: 3 read-only URIs (`whisker://clients`, `whisker://status`, `whisker://messages`).
   - `prompts`: Pre-configured prompt templates (`send_alert`, `check_status`).
+- **Event-Driven Wake-Up**: `whisker watch` (also `whisker-watch` / `python3 -m whisker.watcher`) blocks on SSE (`POST /api/host` `action: "events"`) and atomically writes `whisker.attn` on new host messages.
 - **Database Resolution**: Conforms to the standard single-database automatic resolution and explicit disambiguation (`-u username`, `-s server_name`) rules of the Whisker CLI.
-- **Client Configuration Guide**: Full documentation and integration recipes for Claude Desktop, Cursor, OpenClaw, and LLM harnesses maintained in `skills.md`.
+- **Client Configuration Guide**: Full documentation and integration recipes for Claude Desktop, Cursor, OpenClaw, and LLM harnesses maintained in [`skills.md`](skills.md).
 
 ### 11.2 Lightweight Alpine Docker Container Specification
 - **Base Image**: `python:3.11-alpine` for minimal container footprint (~50MB total).
 - **Security & Dependencies**: Installs `openssl` for FCM RSA-SHA256 token signing and `ca-certificates`.
-- **Persistent Storage**: Dedicated `/data` mount point designated as a container `VOLUME` for SQLite databases (`whisker_server.db`) and user data.
-- **Environment Configuration**: Supports dynamic configuration via `SERVER_NAME`, `PORT`, and `DB_FILE` environment variables.
+- **Persistent Storage**: Dedicated `/data` mount point designated as a container `VOLUME` for SQLite databases (`/data/whisker_server.db`), uploaded files (`files_storage_path` default `/data/files`), and backups (`/data/backups`).
+- **Environment Configuration**: Supports dynamic configuration via `SERVER_NAME` (default `"Home Base"`), `PORT` (default `3000`), `DB_FILE` (default `"/data/whisker_server.db"`), and `ADMIN_PASSWORD` (default `"admin"`, matching `server.py` fallback).
 
 ---
 

@@ -1325,7 +1325,7 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
             # Admin Authentication & Config via POST /api/host
             if action in ['admin_login', 'login_admin']:
                 pwd = body.get('password') or body.get('admin_password')
-                configured_pwd = (self.db.get_setting('admin_password') if self.db else None) or getattr(WhiskerServerHandler, 'admin_password', None) or 'testpassword123'
+                configured_pwd = (self.db.get_setting('admin_password') if self.db else None) or getattr(WhiskerServerHandler, 'admin_password', None) or 'admin'
                 if not pwd or pwd != configured_pwd:
                     return self._send_json({"error": "Invalid administrator password"}, 401)
                 token = f"adm_tok_{''.join(random.choices(string.ascii_lowercase + string.digits, k=24))}"

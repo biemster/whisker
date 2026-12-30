@@ -81,13 +81,13 @@ TOOLS = [
     },
     {
         "name": "whisker_init",
-        "description": "Pairs an AI agent client profile with a Whisker Home Server and host mobile device using an invite URL or invite code.",
+        "description": "Pairs an AI agent client profile with a Whisker Home Server and host mobile device using a full invite URL.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "invite_url": {
                     "type": "string",
-                    "description": "Invite URL provided by the Whisker host (e.g. http://192.168.1.50:3000/invite/INVITE123 or invite code)"
+                    "description": "Full invite URL provided by the Whisker host (e.g. http://192.168.1.50:3000/invite/INVITE123, or with ?code= / ?invite=)"
                 },
                 "username": {
                     "type": "string",
@@ -279,7 +279,7 @@ TOOLS = [
     },
     {
         "name": "whisker_remove_client",
-        "description": "Deletes a local client database profile file, disconnecting from that home server pairing.",
+        "description": "Deletes a local client database profile file, disconnecting from that home server pairing. Intentionally keeps the matching .<user>_<server>.secret key file so historical messages remain readable.",
         "inputSchema": {
             "type": "object",
             "properties": {
