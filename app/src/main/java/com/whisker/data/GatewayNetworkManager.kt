@@ -150,6 +150,47 @@ class GatewayNetworkManager(private val context: Context, private val repository
     private val _onInviteClaimed = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val onInviteClaimed = _onInviteClaimed.asSharedFlow()
 
+    private val _onInvitesUpdated = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val onInvitesUpdated = _onInvitesUpdated.asSharedFlow()
+
+    private val syncedInvitesByServer = java.util.concurrent.ConcurrentHashMap<String, List<Invite>>()
+    private val _syncedInvites = MutableStateFlow<List<Invite>>(emptyList())
+    val syncedInvites: StateFlow<List<Invite>> = _syncedInvites.asStateFlow()
+
+    private fun publishMergedInvites() {
+        val merged = mutableListOf<Invite>()
+        val seenCodes = mutableSetOf<String>()
+        for (list in syncedInvitesByServer.values) {
+            for (inv in list) {
+                if (inv.code.isNotEmpty() && seenCodes.add(inv.code)) {
+                    merged.add(inv)
+                }
+            }
+        }
+        merged.sortByDescending { it.createdTimestamp }
+        _syncedInvites.value = merged
+    }
+
+    private fun parseInvitesArray(sUrl: String, jsonArray: JSONArray): List<Invite> {
+        val parsed = mutableListOf<Invite>()
+        for (i in 0 until jsonArray.length()) {
+            val obj = jsonArray.optJSONObject(i) ?: continue
+            val code = obj.optString("code")
+            if (code.isNotEmpty()) {
+                parsed.add(
+                    Invite(
+                        code = code,
+                        name = obj.optString("name", "Guest"),
+                        isUsed = obj.optInt("used", 0) == 1,
+                        createdTimestamp = obj.optLong("created_at", System.currentTimeMillis()),
+                        url = "$sUrl/invite/$code"
+                    )
+                )
+            }
+        }
+        return parsed
+    }
+
     private val _incomingSignal = MutableSharedFlow<WebRtcSignal>(replay = 16, extraBufferCapacity = 64, onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST)
     val incomingSignal: SharedFlow<WebRtcSignal> = _incomingSignal.asSharedFlow()
 
@@ -499,7 +540,9 @@ class GatewayNetworkManager(private val context: Context, private val repository
                             val normType = when (type) {
                                 "chat_message" -> "message"
                                 "webrtc_call_initiate", "call_initiate" -> "call"
-                                "webrtc_ice_candidate", "webrtc_call_answer", "webrtc_call_hangup" -> "signal"
+                                "webrtc_ice_candidate", "ice_candidate",
+                                "webrtc_call_answer", "call_answered",
+                                "webrtc_call_hangup", "call_ended", "call_declined", "call_rejected" -> "signal"
                                 else -> if (payload.has("text") && !payload.has("sdp") && !payload.has("candidate")) "message" else type
                             }
                             payload.put("event", normType)
@@ -535,14 +578,10 @@ class GatewayNetworkManager(private val context: Context, private val repository
                             val serverToken = serverObj.optString("token", existing.token)
                             val serverName = serverObj.optString("name", existing.name)
                             val serverClientType = serverObj.optString("client_type", if (serverObj.optBoolean("is_mobile_host", false) || serverStatus.startsWith("MOBILE_")) "MOBILE" else existing.clientType)
-                            val srvAddrFromObj = serverObj.optString("server_address", "").trimEnd('/')
-                            val serverAddressVal = if (srvAddrFromObj.isNotEmpty() && srvAddrFromObj != "local") {
-                                srvAddrFromObj
-                            } else if (existing.serverAddress == "local" || existing.serverAddress.isEmpty()) {
-                                cleanUrl
-                            } else {
-                                existing.serverAddress
-                            }
+                            // Every peer returned in this Home Server's sync response is served by cleanUrl.
+                            // Never overwrite with the server's self-reported Host/X-Forwarded-Proto header,
+                            // which can mismatch behind a reverse proxy or HTTPS terminator.
+                            val serverAddressVal = cleanUrl
                             if (existing.isOnline != serverHasOnline || existing.status != serverStatus || existing.token != serverToken || existing.name != serverName || existing.clientType != serverClientType || existing.serverAddress != serverAddressVal) {
                                 repository.updateRequest(existing.copy(
                                     isOnline = serverHasOnline,
@@ -555,7 +594,7 @@ class GatewayNetworkManager(private val context: Context, private val repository
                                 ))
                             }
                         } else {
-                            val belongsToThisServer = (existing.serverAddress == cleanUrl || (server.isPrimary && existing.serverAddress == "local"))
+                            val belongsToThisServer = (normalizeServerUrl(existing.serverAddress) == normalizeServerUrl(cleanUrl) || (server.isPrimary && existing.serverAddress == "local"))
                             if (belongsToThisServer) {
                                 if (existing.status == "APPROVED" || existing.status == "MOBILE_APPROVED" || existing.status == "MOBILE_REJECTED" || existing.status == "MOBILE_PENDING") {
                                     repository.deleteRequest(existing)
@@ -576,8 +615,7 @@ class GatewayNetworkManager(private val context: Context, private val repository
                             val createdAt = clientObj.optLong("created_at", System.currentTimeMillis())
                             val isOnline = onlineUuids.contains(uuid)
                             val clientType = clientObj.optString("client_type", if (clientObj.optBoolean("is_mobile_host", false) || reqStatus.startsWith("MOBILE_")) "MOBILE" else "WEB")
-                            val srvAddrFromObj = clientObj.optString("server_address", "").trimEnd('/')
-                            val serverAddressVal = if (srvAddrFromObj.isNotEmpty() && srvAddrFromObj != "local") srvAddrFromObj else cleanUrl
+                            val serverAddressVal = cleanUrl
                             val newRequest = ClientRequest(
                                 uuid = uuid,
                                 name = name,
@@ -619,6 +657,16 @@ class GatewayNetworkManager(private val context: Context, private val repository
                             prefs.edit().putString(fcmHashPrefKey, newHash).apply()
                         }
                     }
+
+                    // 5. Process invites returned with every sync payload ("invites")
+                    val invitesArray = rootJson.optJSONArray("invites")
+                    if (invitesArray != null) {
+                        val stillEnabled = repository.getHomeServerById(server.id)?.isEnabled ?: true
+                        if (stillEnabled) {
+                            syncedInvitesByServer[cleanUrl] = parseInvitesArray(cleanUrl, invitesArray)
+                            publishMergedInvites()
+                        }
+                    }
                 } else if ((response.code == 401 || response.code == 403) && currentServer.isHost) {
                     val (registered, regUuid) = registerMobileWithServer(currentServer)
                     if (registered) {
@@ -638,6 +686,9 @@ class GatewayNetworkManager(private val context: Context, private val repository
         }
 
         val latest = repository.getHomeServerById(server.id) ?: currentServer
+        if (!latest.isEnabled) {
+            return false
+        }
         val updated = latest.copy(
             isReachable = fetchSuccess,
             lastSeen = if (fetchSuccess) System.currentTimeMillis() else latest.lastSeen,
@@ -955,6 +1006,7 @@ class GatewayNetworkManager(private val context: Context, private val repository
 
     suspend fun toggleServerEnabled(server: HomeServer) {
         val nextEnabled = !server.isEnabled
+        val cleanUrl = server.url.trim().removeSuffix("/")
         val updated = server.copy(
             isEnabled = nextEnabled,
             isReachable = if (nextEnabled) server.isReachable else false,
@@ -965,6 +1017,34 @@ class GatewayNetworkManager(private val context: Context, private val repository
             scope.launch(Dispatchers.IO) {
                 syncServerEventsAndClients(updated)
             }
+        } else {
+            syncedInvitesByServer.remove(cleanUrl)
+            publishMergedInvites()
+            scope.launch(Dispatchers.IO) {
+                notifyServerOffline(server)
+            }
+        }
+    }
+
+    private fun notifyServerOffline(server: HomeServer) {
+        val cleanUrl = server.url.trim().removeSuffix("/")
+        val pinVal = server.apiKey.trim()
+        if (cleanUrl.isEmpty() || !cleanUrl.startsWith("http") || pinVal.isEmpty()) return
+        try {
+            val mediaType = "application/json; charset=utf-8".toMediaTypeOrNull()
+            val body = JSONObject().apply {
+                put("action", "host_offline")
+            }
+            val request = Request.Builder()
+                .url("$cleanUrl/api/host")
+                .header("Authorization", "Bearer $pinVal")
+                .post(RequestBody.create(mediaType, body.toString()))
+                .build()
+            okHttpClient.newCall(request).execute().use { resp ->
+                Log.d("GatewayNetworkManager", "Sent host_offline to $cleanUrl (HTTP ${resp.code})")
+            }
+        } catch (e: Exception) {
+            Log.w("GatewayNetworkManager", "Could not send host_offline to $cleanUrl: ${e.message}")
         }
     }
 
@@ -1079,7 +1159,9 @@ class GatewayNetworkManager(private val context: Context, private val repository
             val eventType = when (rawEventType) {
                 "chat_message" -> "message"
                 "webrtc_call_initiate", "call_initiate" -> "call"
-                "webrtc_ice_candidate", "webrtc_call_answer", "webrtc_call_hangup" -> "signal"
+                "webrtc_ice_candidate", "ice_candidate",
+                "webrtc_call_answer", "call_answered",
+                "webrtc_call_hangup", "call_ended", "call_declined", "call_rejected" -> "signal"
                 else -> if (json.has("text") && !json.has("sdp") && !json.has("candidate")) "message" else rawEventType
             }
             val uuid = json.optString("uuid", json.optString("clientUuid", ""))
@@ -1092,7 +1174,8 @@ class GatewayNetworkManager(private val context: Context, private val repository
                 payloadServerAddr.isNotEmpty() && payloadServerAddr != "local" -> payloadServerAddr
                 else -> getCleanServerUrl()
             }
-            val effectivePin = originPin ?: (homeServers.value.find { it.url.trimEnd('/') == effectiveServerUrl }?.apiKey ?: apiKey.value)
+            val normalizedEffectiveUrl = normalizeServerUrl(effectiveServerUrl)
+            val effectivePin = originPin ?: (homeServers.value.find { normalizeServerUrl(it.url) == normalizedEffectiveUrl }?.apiKey ?: apiKey.value)
 
             if (eventId.isNotEmpty() && !fromServerPoll) {
                 val isDup = synchronized(processedEventIds) {
@@ -1217,12 +1300,12 @@ class GatewayNetworkManager(private val context: Context, private val repository
                             )
                             repository.insertRequest(newReq)
                             request = newReq
-                        } else if (request.status != "APPROVED" || (token.isNotEmpty() && request.token.isEmpty()) || request.serverAddress == "local" || request.serverAddress.isEmpty()) {
+                        } else if (request.status != "APPROVED" || (token.isNotEmpty() && request.token.isEmpty()) || request.serverAddress == "local" || request.serverAddress.isEmpty() || (!originServerUrl.isNullOrEmpty() && normalizeServerUrl(request.serverAddress) != normalizeServerUrl(effectiveServerUrl))) {
                             val updatedReq = request.copy(
                                 status = "APPROVED",
                                 token = if (token.isNotEmpty()) token else request.token,
                                 name = if (name != "Guest" && request.name == "Guest") name else request.name,
-                                serverAddress = if (request.serverAddress == "local" || request.serverAddress.isEmpty()) effectiveServerUrl else request.serverAddress,
+                                serverAddress = if (!originServerUrl.isNullOrEmpty() || request.serverAddress == "local" || request.serverAddress.isEmpty()) effectiveServerUrl else request.serverAddress,
                                 lastSeen = System.currentTimeMillis()
                             )
                             repository.updateRequest(updatedReq)
@@ -1232,7 +1315,12 @@ class GatewayNetworkManager(private val context: Context, private val repository
                         val rawText = if (json.isNull("text")) "" else json.optString("text", "")
                         val text = if (rawText == "null") "" else rawText
                         val file = if (json.isNull("file")) (if (json.isNull("filePath")) null else json.optString("filePath").takeIf { it.isNotEmpty() && it != "null" }) else json.optString("file").takeIf { it.isNotEmpty() && it != "null" }
-                        val effectiveText = if (text.isEmpty() && file != null) "Attachment" else text
+                        val incomingFileName = json.optString("filename", json.optString("fileName", ""))
+                            .takeIf { it.isNotBlank() && it != "null" }
+                            ?: if (file != null && !file.startsWith("data:")) {
+                                file.substringAfterLast('/').substringBefore('?').takeIf { it.isNotBlank() }
+                            } else null
+                        val effectiveText = if (text.isEmpty() && file != null) (incomingFileName ?: "Attachment") else text
                         val rawIsEncrypted = json.optBoolean("is_encrypted", false) || json.optBoolean("isEncrypted", false) || json.optInt("is_encrypted", 0) == 1
                         var isEncrypted = rawIsEncrypted
                         var displayText = effectiveText
@@ -1251,17 +1339,22 @@ class GatewayNetworkManager(private val context: Context, private val repository
                         val existingMsgs = repository.getMessagesForClientSync(uuid)
                         val isDuplicate = existingMsgs.any { m ->
                             (msgIdStr.isNotEmpty() && m.serverId == msgIdStr) ||
-                            (m.messageText == effectiveText && m.filePath == file && kotlin.math.abs(m.timestamp - msgTimestamp) < 10000)
+                            (m.messageText == effectiveText &&
+                                (m.filePath == file || (incomingFileName != null && m.filePath?.substringAfterLast('/') == sanitizeFilename(incomingFileName))) &&
+                                kotlin.math.abs(m.timestamp - msgTimestamp) < 10000)
                         }
 
                         if (!isDuplicate) {
+                            val resolvedFilePath = if (file != null) {
+                                saveIncomingFileLocally(effectiveServerUrl, effectivePin, file, incomingFileName) ?: file
+                            } else null
                             repository.insertMessage(
                                 Message(
                                     serverId = msgIdStr,
                                     clientUuid = uuid,
                                     clientName = request.name,
                                     messageText = effectiveText,
-                                    filePath = file,
+                                    filePath = resolvedFilePath,
                                     isIncoming = true,
                                     isEncrypted = isEncrypted,
                                     timestamp = msgTimestamp,
@@ -1311,13 +1404,13 @@ class GatewayNetworkManager(private val context: Context, private val repository
                                     serverAddress = effectiveServerUrl
                                 )
                             )
-                        } else if (existing != null && (existing.status != "APPROVED" || (token.isNotEmpty() && existing.token != token) || existing.serverAddress == "local" || existing.serverAddress.isEmpty()) && !isDirectCall) {
+                        } else if (existing != null && (existing.status != "APPROVED" || (token.isNotEmpty() && existing.token != token) || existing.serverAddress == "local" || existing.serverAddress.isEmpty() || (!originServerUrl.isNullOrEmpty() && normalizeServerUrl(existing.serverAddress) != normalizeServerUrl(effectiveServerUrl))) && !isDirectCall) {
                             repository.updateRequest(
                                 existing.copy(
                                     status = "APPROVED",
                                     token = if (token.isNotEmpty()) token else existing.token,
                                     name = callerName,
-                                    serverAddress = if (existing.serverAddress == "local" || existing.serverAddress.isEmpty()) effectiveServerUrl else existing.serverAddress,
+                                    serverAddress = if (!originServerUrl.isNullOrEmpty() || existing.serverAddress == "local" || existing.serverAddress.isEmpty()) effectiveServerUrl else existing.serverAddress,
                                     lastSeen = System.currentTimeMillis()
                                 )
                             )
@@ -1461,7 +1554,7 @@ class GatewayNetworkManager(private val context: Context, private val repository
                                 status = "APPROVED",
                                 token = token,
                                 name = name,
-                                serverAddress = if (existing.serverAddress == "local" || existing.serverAddress.isEmpty()) effectiveServerUrl else existing.serverAddress
+                                serverAddress = if (!originServerUrl.isNullOrEmpty() || existing.serverAddress == "local" || existing.serverAddress.isEmpty()) effectiveServerUrl else existing.serverAddress
                             ))
                         }
 
@@ -1471,6 +1564,9 @@ class GatewayNetworkManager(private val context: Context, private val repository
                             1004
                         )
                     }
+                }
+                "invites_updated" -> {
+                    _onInvitesUpdated.tryEmit(Unit)
                 }
             }
 
@@ -1534,11 +1630,13 @@ class GatewayNetworkManager(private val context: Context, private val repository
             var isEncrypted = rawIsEncrypted
             val filePath = if (msgObj!!.has("filePath") && !msgObj!!.isNull("filePath")) msgObj!!.optString("filePath").takeIf { it.isNotEmpty() && it != "null" } else null
             val effectiveText = if (text.isEmpty() && filePath != null) "Attachment" else text
-            if (!isEncrypted && effectiveText.isNotEmpty()) {
+            var displayText = effectiveText
+            if (effectiveText.isNotEmpty()) {
                 try {
                     val (privKey, _) = getOrCreateLocalKeyPair()
                     val decrypted = com.whisker.crypto.WhiskerCrypto.decryptPayload(privKey, conversationUuid, effectiveText)
                     if (decrypted.isNotEmpty()) {
+                        displayText = decrypted
                         isEncrypted = true
                     }
                 } catch (_: Exception) {}
@@ -1562,7 +1660,10 @@ class GatewayNetworkManager(private val context: Context, private val repository
                 req = newReq
             }
             val clientName = req.name
-            val isIncoming = (sender != "phone")
+            val normalizedChainUrl = normalizeServerUrl(cleanUrl)
+            val isMemberOnServer = (homeServers.value.ifEmpty { repository.getAllHomeServersSync() })
+                .any { normalizeServerUrl(it.url) == normalizedChainUrl && it.isMember }
+            val isIncoming = if (isMemberOnServer) (sender == "phone") else (sender != "phone")
 
             val existingLocal = repository.getMessagesForClientSync(conversationUuid).find { 
                 it.serverId == currentId || 
@@ -1575,6 +1676,14 @@ class GatewayNetworkManager(private val context: Context, private val repository
                     repository.updateMessage(existingLocal.copy(serverId = currentId, previousMessageId = prevId, isEncrypted = finalEncrypted))
                 }
             } else {
+                val msgFileName = msgObj!!.optString("filename", msgObj!!.optString("fileName", ""))
+                    .takeIf { it.isNotBlank() && it != "null" }
+                    ?: if (filePath != null && !filePath.startsWith("data:")) {
+                        filePath.substringAfterLast('/').substringBefore('?').takeIf { it.isNotBlank() }
+                    } else null
+                val resolvedFilePath = if (filePath != null) {
+                    saveIncomingFileLocally(cleanUrl, pinVal, filePath, msgFileName) ?: filePath
+                } else null
                 repository.insertMessage(
                     Message(
                         serverId = currentId,
@@ -1582,7 +1691,7 @@ class GatewayNetworkManager(private val context: Context, private val repository
                         clientName = clientName,
                         messageText = effectiveText,
                         timestamp = createdAt,
-                        filePath = filePath,
+                        filePath = resolvedFilePath,
                         isIncoming = isIncoming,
                         isEncrypted = isEncrypted,
                         previousMessageId = prevId
@@ -1590,7 +1699,7 @@ class GatewayNetworkManager(private val context: Context, private val repository
                 )
 
                 if (isIncoming) {
-                    val cleanMsg = if (filePath != null) "🔗 File: [$effectiveText]" else (if (effectiveText.isNotEmpty()) effectiveText else "New message")
+                    val cleanMsg = if (filePath != null) "🔗 File: [$displayText]" else (if (displayText.isNotEmpty()) displayText else "New message")
                     showNotification("Message from $clientName", cleanMsg, 1003, conversationUuid)
                 }
             }
@@ -1606,8 +1715,9 @@ class GatewayNetworkManager(private val context: Context, private val repository
 
                 val peer = repository.getRequestByUuid(clientUuid)
                 val peerServerAddress = peer?.serverAddress?.trimEnd('/') ?: ""
+                val normalizedPeerUrl = normalizeServerUrl(peerServerAddress)
                 val currentServers = homeServers.value.ifEmpty { repository.getAllHomeServersSync() }
-                val registeredHomeServer = currentServers.find { it.url.trimEnd('/') == peerServerAddress }
+                val registeredHomeServer = currentServers.find { normalizeServerUrl(it.url) == normalizedPeerUrl }
 
                 if (peer != null && peer.serverAddress != "local" && peer.serverAddress.startsWith("http") && registeredHomeServer == null) {
                     val remoteUrl = peer.serverAddress.trimEnd('/')
@@ -1658,7 +1768,7 @@ class GatewayNetworkManager(private val context: Context, private val repository
                 val mediaType = "application/json; charset=utf-8".toMediaTypeOrNull()
                 val requestBody = RequestBody.create(mediaType, payload.toString())
                 val targetServer = registeredHomeServer
-                    ?: currentServers.find { it.url.trimEnd('/') == peerServerAddress }
+                    ?: currentServers.find { normalizeServerUrl(it.url) == normalizedPeerUrl }
                     ?: currentServers.find { it.isEnabled }
                     ?: currentServers.firstOrNull()
                 val cleanUrl = targetServer?.url?.trimEnd('/') ?: getCleanServerUrl()
@@ -1764,8 +1874,6 @@ class GatewayNetworkManager(private val context: Context, private val repository
                             val sName = respBody.optString("server_name", respBody.optString("servername", hostName))
                             val serverAddressStr = targetBase
 
-                            registerInviteHomeServer(serverAddressStr, sName, clientUuid, clientToken)
-
                             val contactUuid = if (hostUuid.isNotEmpty()) hostUuid else clientUuid
                             val newReq = ClientRequest(
                                 uuid = contactUuid,
@@ -1778,6 +1886,7 @@ class GatewayNetworkManager(private val context: Context, private val repository
                                 isOnline = false
                             )
                             repository.insertRequest(newReq)
+                            registerInviteHomeServer(serverAddressStr, sName, clientUuid, clientToken)
                             withContext(Dispatchers.Main) {
                                 onResult(true, "Connected to $hostName ($serverAddressStr)")
                             }
@@ -1808,6 +1917,9 @@ class GatewayNetworkManager(private val context: Context, private val repository
         val allServers = repository.getAllHomeServersSync()
         val match = allServers.find { it.url.removeSuffix("/") == cleanUrl }
         val serverEntity = if (match != null) {
+            if (match.isHost) {
+                Log.i("GatewayNetworkManager", "Switching server $cleanUrl role from ${match.serverRole} to MEMBER after claiming invite")
+            }
             val updated = match.copy(
                 name = if (displayName != "Home Server") displayName else match.name,
                 apiKey = clientToken,
@@ -2182,9 +2294,16 @@ class GatewayNetworkManager(private val context: Context, private val repository
     suspend fun fetchInvitesFromServer(): List<Invite> {
         return withContext(Dispatchers.IO) {
             val currentServers = homeServers.value.ifEmpty { repository.getAllHomeServersSync() }
-            val serversToQuery = currentServers.filter { it.isEnabled }.ifEmpty {
-                if (serverUrl.value.isNotEmpty()) listOf(HomeServer(name = "Home Server", url = serverUrl.value, apiKey = apiKey.value)) else emptyList()
+            val serversToQuery = if (currentServers.isNotEmpty()) {
+                currentServers.filter { it.isEnabled }
+            } else if (serverUrl.value.isNotEmpty()) {
+                listOf(HomeServer(name = "Home Server", url = serverUrl.value, apiKey = apiKey.value))
+            } else {
+                emptyList()
             }
+            val enabledUrls = serversToQuery.map { it.url.trimEnd('/') }.toSet()
+            syncedInvitesByServer.keys.retainAll(enabledUrls)
+
             val allInvites = mutableListOf<Invite>()
             val seenCodes = mutableSetOf<String>()
 
@@ -2212,20 +2331,11 @@ class GatewayNetworkManager(private val context: Context, private val repository
                             } catch (e: Exception) {
                                 org.json.JSONArray(responseStr)
                             }
-                            for (i in 0 until jsonArray.length()) {
-                                val obj = jsonArray.getJSONObject(i)
-                                val code = obj.optString("code")
-                                if (code.isNotEmpty() && !seenCodes.contains(code)) {
-                                    seenCodes.add(code)
-                                    allInvites.add(
-                                        Invite(
-                                            code = code,
-                                            name = obj.optString("name", "Guest"),
-                                            isUsed = obj.optInt("used", 0) == 1,
-                                            createdTimestamp = obj.optLong("created_at", System.currentTimeMillis()),
-                                            url = "${sUrl}/invite/$code"
-                                        )
-                                    )
+                            val parsed = parseInvitesArray(sUrl, jsonArray)
+                            syncedInvitesByServer[sUrl] = parsed
+                            for (inv in parsed) {
+                                if (seenCodes.add(inv.code)) {
+                                    allInvites.add(inv)
                                 }
                             }
                         }
@@ -2238,7 +2348,8 @@ class GatewayNetworkManager(private val context: Context, private val repository
                     }
                 }
             }
-            allInvites
+            publishMergedInvites()
+            allInvites.sortedByDescending { it.createdTimestamp }
         }
     }
 
@@ -2323,8 +2434,8 @@ class GatewayNetworkManager(private val context: Context, private val repository
         withContext(Dispatchers.IO) {
             val peer = repository.getRequestByUuid(uuid)
             val currentServers = homeServers.value.ifEmpty { repository.getAllHomeServersSync() }
-            val peerServerAddress = peer?.serverAddress?.trimEnd('/') ?: ""
-            val matchedServer = currentServers.find { it.url.trimEnd('/') == peerServerAddress }
+            val normalizedPeerUrl = normalizeServerUrl(peer?.serverAddress ?: "")
+            val matchedServer = currentServers.find { normalizeServerUrl(it.url) == normalizedPeerUrl }
             val targetServers = if (matchedServer != null) {
                 listOf(matchedServer)
             } else {
@@ -2367,6 +2478,23 @@ class GatewayNetworkManager(private val context: Context, private val repository
 
         private val processedEventIds = Collections.synchronizedSet(LinkedHashSet<String>())
         private val processedMessageIds = Collections.synchronizedSet(LinkedHashSet<String>())
+
+        fun normalizeServerUrl(raw: String): String {
+            val trimmed = raw.trim().trimEnd('/')
+            if (trimmed.isEmpty() || trimmed == "local") return trimmed
+            return try {
+                val uri = java.net.URI(trimmed)
+                val scheme = uri.scheme?.lowercase() ?: return trimmed.lowercase()
+                val host = uri.host?.lowercase() ?: return trimmed.lowercase()
+                val port = uri.port
+                val defaultPort = (scheme == "http" && port == 80) || (scheme == "https" && port == 443)
+                val portPart = if (port != -1 && !defaultPort) ":$port" else ""
+                val path = uri.rawPath?.trimEnd('/').orEmpty()
+                "$scheme://$host$portPart$path"
+            } catch (_: Exception) {
+                trimmed.lowercase()
+            }
+        }
 
         fun getInstance(context: Context): GatewayNetworkManager {
             return CompanionRegistry.getOrInitializeManager(context)
@@ -2725,6 +2853,100 @@ class GatewayNetworkManager(private val context: Context, private val repository
         return "$finalName$cleanExt"
     }
 
+    private fun extensionForMime(mime: String): String {
+        val clean = mime.substringBefore(';').trim().lowercase()
+        val ext = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(clean)
+        return if (!ext.isNullOrBlank()) ".$ext" else ".bin"
+    }
+
+    private fun saveIncomingFileLocally(
+        serverUrl: String,
+        pinVal: String,
+        fileUrlOrPath: String,
+        preferredFileName: String?
+    ): String? {
+        return try {
+            val rawName = preferredFileName?.takeIf { it.isNotBlank() && it != "null" }
+                ?: if (!fileUrlOrPath.startsWith("data:")) {
+                    fileUrlOrPath.substringAfterLast('/').substringBefore('?').takeIf { it.isNotBlank() }
+                } else null
+            val fallbackName = if (fileUrlOrPath.startsWith("data:")) {
+                val mime = fileUrlOrPath.substringAfter("data:").substringBefore(';').substringBefore(',')
+                "file_${System.currentTimeMillis()}${extensionForMime(mime)}"
+            } else {
+                "file_${System.currentTimeMillis()}.bin"
+            }
+            val safeName = sanitizeFilename(rawName ?: fallbackName)
+
+            val receivedRoot = File(context.filesDir, "received_files").apply { mkdirs() }
+            val sessionDir = File(receivedRoot, "${System.currentTimeMillis()}_${(100..999).random()}").apply { mkdirs() }
+            val targetFile = File(sessionDir, safeName)
+
+            if (fileUrlOrPath.startsWith("data:")) {
+                val b64Part = if (fileUrlOrPath.contains(',')) fileUrlOrPath.substringAfter(',') else fileUrlOrPath
+                val bytes = android.util.Base64.decode(b64Part, android.util.Base64.DEFAULT)
+                targetFile.writeBytes(bytes)
+                return targetFile.absolutePath
+            }
+
+            if (fileUrlOrPath.startsWith("/") || fileUrlOrPath.startsWith("file://")) {
+                val localCheck = File(fileUrlOrPath.removePrefix("file://"))
+                if (localCheck.exists() && localCheck.isFile) {
+                    return localCheck.absolutePath
+                }
+            }
+
+            val cleanBase = serverUrl.trimEnd('/').ifEmpty { getCleanServerUrl() }
+            if (cleanBase.isEmpty()) return null
+
+            val isDirectHttp = (fileUrlOrPath.startsWith("http://") || fileUrlOrPath.startsWith("https://")) &&
+                !fileUrlOrPath.endsWith("/api/host") && !fileUrlOrPath.contains("/api/host")
+
+            val reqBuilder = if (isDirectHttp) {
+                Request.Builder().url(fileUrlOrPath)
+            } else {
+                val cleanHostUrl = "$cleanBase/api/host"
+                val mediaType = "application/json; charset=utf-8".toMediaTypeOrNull()
+                val relPath = fileUrlOrPath
+                    .removePrefix(cleanBase)
+                    .removePrefix("/api/host")
+                    .trimStart('/')
+                val body = JSONObject().apply {
+                    put("action", "file_download")
+                    put("file", relPath)
+                    put("name", safeName)
+                }
+                Request.Builder()
+                    .url(cleanHostUrl)
+                    .post(RequestBody.create(mediaType, body.toString()))
+            }
+
+            if (pinVal.isNotEmpty()) {
+                reqBuilder.header("Authorization", "Bearer $pinVal")
+            }
+
+            okHttpClient.newCall(reqBuilder.build()).execute().use { response ->
+                if (!response.isSuccessful) {
+                    Log.w("GatewayNetworkManager", "Auto-download failed HTTP ${response.code} for $fileUrlOrPath")
+                    sessionDir.deleteRecursively()
+                    return null
+                }
+                response.body?.byteStream()?.use { input ->
+                    targetFile.outputStream().use { output ->
+                        input.copyTo(output)
+                    }
+                } ?: run {
+                    sessionDir.deleteRecursively()
+                    return null
+                }
+            }
+            targetFile.absolutePath
+        } catch (e: Exception) {
+            Log.e("GatewayNetworkManager", "Failed to auto-save incoming file: ${e.message}", e)
+            null
+        }
+    }
+
     fun uploadAndSendFile(
         clientUuid: String,
         clientName: String,
@@ -2746,66 +2968,15 @@ class GatewayNetworkManager(private val context: Context, private val repository
                 val fileBytes = inputStream.use { it.readBytes() }
                 val safeFileName = sanitizeFilename(fileName)
 
-                val peer = repository.getRequestByUuid(clientUuid)
-                val peerServerAddress = peer?.serverAddress?.trimEnd('/') ?: ""
-                val currentServers = homeServers.value.ifEmpty { repository.getAllHomeServersSync() }
-                val registeredHomeServer = currentServers.find { it.url.trimEnd('/') == peerServerAddress }
-                    ?: currentServers.find { it.isEnabled }
-                    ?: currentServers.firstOrNull()
-                val cleanUrl = registeredHomeServer?.url?.trimEnd('/') ?: getCleanServerUrl()
-                val pinVal = registeredHomeServer?.apiKey ?: apiKey.value
+                val b64 = android.util.Base64.encodeToString(fileBytes, android.util.Base64.NO_WRAP)
+                val mime = mimeType.ifEmpty { "application/octet-stream" }
+                val dataUri = "data:$mime;base64,$b64"
 
-                var downloadUrl: String? = null
-
-                if (cleanUrl.isNotEmpty()) {
-                    val mediaType = mimeType.ifEmpty { "application/octet-stream" }.toMediaTypeOrNull()
-                    val requestBody = MultipartBody.Builder()
-                        .setType(MultipartBody.FORM)
-                        .addFormDataPart("action", "file_upload")
-                        .addFormDataPart("file", safeFileName, RequestBody.create(mediaType, fileBytes))
-                        .addFormDataPart("filename", safeFileName)
-                        .addFormDataPart("receiver", clientUuid)
-                        .addFormDataPart("receiver_uuid", clientUuid)
-                        .addFormDataPart("target_host_uuid", clientUuid)
-                        .addFormDataPart("text", caption.ifEmpty { safeFileName })
-                        .build()
-
-                    val reqBuilder = Request.Builder()
-                        .url("$cleanUrl/api/host")
-                        .post(requestBody)
-
-                    if (pinVal.isNotEmpty()) {
-                        reqBuilder.header("Authorization", "Bearer $pinVal")
-                    }
-
-                    try {
-                        okHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                            if (resp.isSuccessful) {
-                                val bodyStr = resp.body?.string() ?: ""
-                                val respJson = JSONObject(bodyStr)
-                                downloadUrl = respJson.optString("url", respJson.optString("filePath", ""))
-                            } else {
-                                Log.w("GatewayNetworkManager", "Server upload failed with HTTP ${resp.code}")
-                            }
-                        }
-                    } catch (e: Exception) {
-                        Log.w("GatewayNetworkManager", "Failed to upload file to server: ${e.message}")
-                    }
-                }
-
-                val effectiveFilePath = if (!downloadUrl.isNullOrEmpty()) {
-                    downloadUrl
-                } else {
-                    // If server upload failed, encode as a data URI so clients/server receive the actual payload
-                    val b64 = android.util.Base64.encodeToString(fileBytes, android.util.Base64.NO_WRAP)
-                    val mime = mimeType.ifEmpty { "application/octet-stream" }
-                    "data:$mime;base64,$b64"
-                }
-
-                // Also keep local disk copy for app's local message viewing
+                // Keep a local disk copy using the exact original filename inside a unique folder
                 val localSavedPath = try {
-                    val dir = File(context.filesDir, "sent_files").apply { mkdirs() }
-                    val localCopy = File(dir, "${System.currentTimeMillis()}_$safeFileName")
+                    val sentRoot = File(context.filesDir, "sent_files").apply { mkdirs() }
+                    val sessionDir = File(sentRoot, "${System.currentTimeMillis()}_${(100..999).random()}").apply { mkdirs() }
+                    val localCopy = File(sessionDir, safeFileName)
                     localCopy.writeBytes(fileBytes)
                     localCopy.absolutePath
                 } catch (e: Exception) {
@@ -2825,25 +2996,23 @@ class GatewayNetworkManager(private val context: Context, private val repository
                     )
                 )
 
-                if (downloadUrl.isNullOrEmpty()) {
-                    val payload = JSONObject().apply {
-                        put("type", "chat_message")
-                        put("event", "message")
-                        put("sender", "phone")
-                        put("clientUuid", clientUuid)
-                        put("text", effectiveText)
-                        put("filePath", effectiveFilePath)
-                        put("file", effectiveFilePath)
-                        put("filename", safeFileName)
-                        put("fileName", safeFileName)
-                        put("size", fileBytes.size)
-                        put("timestamp", System.currentTimeMillis())
-                    }
-                    publishToClient(clientUuid, payload)
+                val payload = JSONObject().apply {
+                    put("type", "chat_message")
+                    put("event", "message")
+                    put("sender", "phone")
+                    put("clientUuid", clientUuid)
+                    put("text", effectiveText)
+                    put("filePath", dataUri)
+                    put("file", dataUri)
+                    put("filename", safeFileName)
+                    put("fileName", safeFileName)
+                    put("size", fileBytes.size)
+                    put("timestamp", System.currentTimeMillis())
                 }
+                publishToClient(clientUuid, payload)
 
                 withContext(Dispatchers.Main) {
-                    onComplete(true, downloadUrl ?: localSavedPath)
+                    onComplete(true, localSavedPath)
                 }
             } catch (e: Exception) {
                 Log.e("GatewayNetworkManager", "Error in uploadAndSendFile", e)
@@ -2858,66 +3027,24 @@ class GatewayNetworkManager(private val context: Context, private val repository
         context: Context,
         fileUrlOrPath: String,
         fileName: String,
+        clientUuid: String? = null,
         onComplete: (File?) -> Unit
     ) {
         scope.launch(Dispatchers.IO) {
             try {
-                val fullUrl = if (fileUrlOrPath.startsWith("http://") || fileUrlOrPath.startsWith("https://")) {
-                    fileUrlOrPath
-                } else if (fileUrlOrPath.startsWith("/")) {
-                    "${getCleanServerUrl()}$fileUrlOrPath"
-                } else {
-                    "${getCleanServerUrl()}/$fileUrlOrPath"
-                }
-
                 val currentServers = homeServers.value.ifEmpty { repository.getAllHomeServersSync() }
-                val targetServer = currentServers.find { it.isEnabled } ?: currentServers.firstOrNull()
+                val peerServerAddress = if (!clientUuid.isNullOrBlank()) {
+                    repository.getRequestByUuid(clientUuid)?.serverAddress?.trimEnd('/') ?: ""
+                } else ""
+                val normalizedPeerUrl = normalizeServerUrl(peerServerAddress)
+                val targetServer = currentServers.find { normalizeServerUrl(it.url) == normalizedPeerUrl }
+                    ?: currentServers.find { it.isEnabled }
+                    ?: currentServers.firstOrNull()
+                val baseUrl = targetServer?.url?.trimEnd('/') ?: getCleanServerUrl()
                 val pinVal = targetServer?.apiKey ?: apiKey.value
 
-                val isHostApi = fullUrl.endsWith("/api/host") || fileUrlOrPath.contains("/api/host") || !fileUrlOrPath.startsWith("http")
-                val reqBuilder = if (isHostApi) {
-                    val cleanHostUrl = "${getCleanServerUrl()}/api/host"
-                    val mediaType = "application/json; charset=utf-8".toMediaTypeOrNull()
-                    val body = JSONObject().apply {
-                        put("action", "file_download")
-                        put("file", fileUrlOrPath.removePrefix("/api/host").trimStart('/'))
-                        put("name", fileName)
-                    }
-                    Request.Builder()
-                        .url(cleanHostUrl)
-                        .post(RequestBody.create(mediaType, body.toString()))
-                } else {
-                    Request.Builder().url(fullUrl)
-                }
-                if (pinVal.isNotEmpty()) {
-                    reqBuilder.header("Authorization", "Bearer $pinVal")
-                }
-
-                val response = okHttpClient.newCall(reqBuilder.build()).execute()
-                if (!response.isSuccessful) {
-                    withContext(Dispatchers.Main) { onComplete(null) }
-                    return@launch
-                }
-
-                val downloadsDir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
-                if (!downloadsDir.exists()) downloadsDir.mkdirs()
-
-                val safeName = sanitizeFilename(fileName)
-                var targetFile = File(downloadsDir, safeName)
-                var count = 1
-                val nameWithoutExt = safeName.substringBeforeLast('.', safeName)
-                val ext = if (safeName.contains('.')) "." + safeName.substringAfterLast('.') else ""
-                while (targetFile.exists()) {
-                    targetFile = File(downloadsDir, "${nameWithoutExt}_$count$ext")
-                    count++
-                }
-
-                response.body?.byteStream()?.use { input ->
-                    targetFile.outputStream().use { output ->
-                        input.copyTo(output)
-                    }
-                }
-
+                val savedPath = saveIncomingFileLocally(baseUrl, pinVal, fileUrlOrPath, fileName)
+                val targetFile = savedPath?.let { File(it) }?.takeIf { it.exists() }
                 withContext(Dispatchers.Main) {
                     onComplete(targetFile)
                 }

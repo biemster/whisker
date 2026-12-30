@@ -15,6 +15,8 @@ import threading
 import time
 import traceback
 import socket
+import io
+import contextlib
 
 if __package__ is None or __package__ == '':
     sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
@@ -48,6 +50,17 @@ def log_debug(msg: str):
     """Logs diagnostics to stderr only so stdout remains pristine for JSON-RPC."""
     sys.stderr.write(f"[whisker-mcp] {msg}\n")
     sys.stderr.flush()
+
+
+def _resolve_client_db_safe(username=None, server_name=None, custom_db=None):
+    """Wraps cli.resolve_client_db so stdout prints and sys.exit(1) become ValueError instead of breaking stdio JSON-RPC."""
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            return resolve_client_db(username=username, server_name=server_name, custom_db=custom_db)
+    except SystemExit:
+        msg = " ".join(line.strip() for line in buf.getvalue().splitlines() if line.strip())
+        raise ValueError(msg or "Failed to resolve client database.")
 
 
 # --- Tool Definitions ---
@@ -463,7 +476,7 @@ def handle_init(args: dict) -> dict:
 
 
 def handle_info(args: dict) -> dict:
-    target = resolve_client_db(
+    target = _resolve_client_db_safe(
         username=args.get('username'),
         server_name=args.get('server_name'),
         custom_db=args.get('db_file')
@@ -497,7 +510,7 @@ def handle_send_message(args: dict) -> dict:
     if not msg:
         raise ValueError("message is required")
 
-    target = resolve_client_db(
+    target = _resolve_client_db_safe(
         username=args.get('username'),
         server_name=args.get('server_name'),
         custom_db=args.get('db_file')
@@ -564,7 +577,7 @@ def handle_send_message(args: dict) -> dict:
 
 
 def handle_get_messages(args: dict) -> dict:
-    target = resolve_client_db(
+    target = _resolve_client_db_safe(
         username=args.get('username'),
         server_name=args.get('server_name'),
         custom_db=args.get('db_file')
@@ -626,7 +639,7 @@ def handle_get_messages(args: dict) -> dict:
 
 
 def handle_wait_new_messages(args: dict) -> dict:
-    target = resolve_client_db(
+    target = _resolve_client_db_safe(
         username=args.get('username'),
         server_name=args.get('server_name'),
         custom_db=args.get('db_file')
@@ -766,7 +779,7 @@ def handle_wait_new_messages(args: dict) -> dict:
 
 
 def handle_poll_events(args: dict) -> dict:
-    target = resolve_client_db(
+    target = _resolve_client_db_safe(
         username=args.get('username'),
         server_name=args.get('server_name'),
         custom_db=args.get('db_file')
@@ -787,7 +800,7 @@ def handle_poll_events(args: dict) -> dict:
 
 
 def handle_initiate_call(args: dict) -> dict:
-    target = resolve_client_db(
+    target = _resolve_client_db_safe(
         username=args.get('username'),
         server_name=args.get('server_name'),
         custom_db=args.get('db_file')
@@ -836,7 +849,7 @@ def handle_initiate_call(args: dict) -> dict:
 
 
 def handle_remove_client(args: dict) -> dict:
-    target = resolve_client_db(
+    target = _resolve_client_db_safe(
         username=args.get('username'),
         server_name=args.get('server_name'),
         custom_db=args.get('db_file')
@@ -954,7 +967,8 @@ class MCPServer:
                 }
 
             try:
-                result_data = handler(tool_args)
+                with contextlib.redirect_stdout(sys.stderr):
+                    result_data = handler(tool_args)
                 text_content = json.dumps(result_data, indent=2)
                 return {
                     "jsonrpc": "2.0",

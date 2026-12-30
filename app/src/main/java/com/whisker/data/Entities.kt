@@ -14,7 +14,7 @@ data class ClientRequest(
     val lastSeen: Long = System.currentTimeMillis(),
     val isOnline: Boolean = false,
     val autoAcceptCall: Boolean = false,
-    val clientType: String = "WEB", // "WEB", "CLI", "MOBILE"
+    val clientType: String = "WEB", // "WEB", "CLI", "EMBED", "MCP", "MOBILE"
     val serverAddress: String = "local" // "local" or "http://remote-server:3000"
 )
 

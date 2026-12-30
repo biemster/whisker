@@ -8,6 +8,7 @@ import urllib.parse
 import threading
 import re
 import hashlib
+import mimetypes
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
 
@@ -513,9 +514,12 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
         return len(hosts) > 0 or bool(self.db.get_setting('host_pin_token'))
 
     def _get_server_url(self):
-        proto = 'https' if self.headers.get('X-Forwarded-Proto') == 'https' else 'http'
-        host_hdr = self.headers.get('Host') or f"localhost:{self.server.server_port}"
-        return f"{proto}://{host_hdr}"
+        xfp = (self.headers.get('X-Forwarded-Proto') or '').split(',')[0].strip().lower()
+        xfs = (self.headers.get('X-Forwarded-Ssl') or '').strip().lower()
+        proto = 'https' if (xfp == 'https' or xfs == 'on') else 'http'
+        xfh = (self.headers.get('X-Forwarded-Host') or '').split(',')[0].strip()
+        host_hdr = xfh or self.headers.get('Host') or f"localhost:{self.server.server_port}"
+        return f"{proto}://{host_hdr}".rstrip('/')
 
     def _extract_clean_push_token(self, body):
         token = body.get('push_token') or body.get('pushToken') or body.get('token') or body.get('fcmToken') or self.headers.get('X-Push-Token', '')
@@ -676,13 +680,15 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
                     pass
         return "<h1>Whisker Home Server Admin</h1><p>admin.html not found.</p>"
 
-    def _is_admin_authenticated(self, qs=None):
+    def _extract_admin_token(self, qs=None, body=None):
         auth_hdr = self.headers.get('Authorization', '')
         token = None
         if auth_hdr.startswith('Bearer '):
             token = auth_hdr[7:].strip()
         if not token:
             token = self.headers.get('X-Admin-Token', '').strip()
+        if not token and isinstance(body, dict):
+            token = (body.get('admin_token') or body.get('token') or '').strip()
         if not token and qs and 'token' in qs:
             token = qs['token'][0].strip()
         if not token:
@@ -693,6 +699,10 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
                     if k == 'whisker_admin_token':
                         token = v.strip()
                         break
+        return token or None
+
+    def _is_admin_authenticated(self, qs=None, body=None):
+        token = self._extract_admin_token(qs=qs, body=body)
         if not token:
             return False
 
@@ -702,6 +712,71 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
                 if exp < now:
                     WhiskerServerHandler.admin_tokens.pop(t, None)
             return token in WhiskerServerHandler.admin_tokens
+
+    def _build_admin_overview(self):
+        s_name = self.db.get_setting('server_name') or getattr(WhiskerServerHandler, 'server_name', 'Whisker Home Server')
+        f_path = self.db.get_setting('files_storage_path') or getattr(WhiskerServerHandler, 'files_storage_path', '/data/files')
+        sa = get_service_account_file(self.db)
+        now = time.time()
+        with WhiskerServerHandler.streams_lock:
+            active_hosts = {u for u, stms in WhiskerServerHandler.host_streams.items() if stms}
+            active_guests = {u for u, stms in WhiskerServerHandler.guest_streams.items() if stms}
+        for u, ts in WhiskerServerHandler.host_last_seen.items():
+            if now - ts < 35:
+                active_hosts.add(u)
+        for u, ts in WhiskerServerHandler.guest_last_seen.items():
+            if now - ts < 35:
+                active_guests.add(u)
+
+        raw_hosts = self.db.get_hosts()
+        host_name_map = {h['uuid']: (h.get('username') or f"Mobile App ({h['uuid'][:6]})") for h in raw_hosts}
+        hosts = []
+        for h in raw_hosts:
+            h_copy = dict(h)
+            h_copy.pop('pin_token', None)
+            h_copy['is_online'] = h['uuid'] in active_hosts
+            hosts.append(h_copy)
+
+        clients = []
+        for c in self.db.get_clients():
+            c_copy = dict(c)
+            c_copy.pop('token', None)
+            c_copy['is_online'] = bool(c.get('is_online')) or (c['uuid'] in active_guests)
+            approved_hosts = self.db.get_approved_hosts_for_client(c['uuid'])
+            if approved_hosts:
+                c_copy['host_names'] = [ah.get('username') or ah['uuid'][:8] for ah in approved_hosts]
+            elif c_copy.get('target_host_uuid') and c_copy['target_host_uuid'] in host_name_map:
+                c_copy['host_names'] = [host_name_map[c_copy['target_host_uuid']]]
+            else:
+                c_copy['host_names'] = []
+            clients.append(c_copy)
+
+        invites = []
+        for inv in self.db.get_invites():
+            inv_copy = dict(inv)
+            h_uuid = inv_copy.get('host_uuid')
+            inv_copy['host_name'] = host_name_map.get(h_uuid, 'Default Admin' if not h_uuid else h_uuid[:8])
+            invites.append(inv_copy)
+
+        port = self.server.server_port if hasattr(self, 'server') and self.server else 3000
+        return {
+            "status": "ok",
+            "initialized": self._is_initialized(),
+            "server": {
+                "name": s_name,
+                "port": port,
+                "version": "0.1.0"
+            },
+            "hosts": hosts,
+            "clients": clients,
+            "invites": invites,
+            "fcm_configured": bool(sa),
+            "fcm_project_id": sa.get("project_id") if isinstance(sa, dict) else None,
+            "settings": {
+                "server_name": s_name,
+                "files_storage_path": f_path
+            }
+        }
 
     def _get_public_payload(self):
         s_name = self.db.get_setting('server_name') or getattr(WhiskerServerHandler, 'server_name', 'Whisker Home Server')
@@ -907,16 +982,23 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
         if not os.path.isabs(storage_root) or not os.path.exists(storage_root):
             storage_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'data', 'files'))
         clean_rel = str(rel_file).lstrip('/')
-        full_path = os.path.abspath(os.path.join(storage_root, clean_rel))
-        if not full_path.startswith(os.path.abspath(storage_root)) or not os.path.isfile(full_path):
+        root_abs = os.path.abspath(storage_root)
+        full_path = os.path.abspath(os.path.join(root_abs, clean_rel))
+        try:
+            in_root = os.path.commonpath([root_abs, full_path]) == root_abs
+        except ValueError:
+            in_root = False
+        if not in_root or not os.path.isfile(full_path):
             return self._send_json({"error": "File not found"}, 404)
-        file_name = name or os.path.basename(full_path)
+        raw_name = name or os.path.basename(full_path)
+        file_name = os.path.basename(str(raw_name)).replace('"', '').replace('\r', '').replace('\n', '').strip() or os.path.basename(full_path)
+        mime_type = mimetypes.guess_type(file_name)[0] or mimetypes.guess_type(full_path)[0] or 'application/octet-stream'
         try:
             with open(full_path, 'rb') as f:
                 content = f.read()
             self.send_response(200)
             self._send_cors_headers()
-            self.send_header('Content-Type', 'application/octet-stream')
+            self.send_header('Content-Type', mime_type)
             self.send_header('Content-Disposition', f'attachment; filename="{file_name}"')
             self.send_header('Content-Length', str(len(content)))
             self.end_headers()
@@ -965,10 +1047,27 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
             self._send_cors_headers()
             self.send_header('Content-Type', 'application/javascript; charset=utf-8')
             self.send_header('Content-Length', str(len(body)))
-            self.send_header('Cache-Control', 'no-cache')
+            self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate')
+            self.send_header('X-Whisker-Widget-Version', '2026-12-28-v2')
             self.end_headers()
             self.wfile.write(body)
             return
+
+        # Serve Web Crypto Helper (X25519 + AES-GCM E2EE)
+        if path == '/whisker_crypto.js':
+            js_path = os.path.join(os.path.dirname(__file__), 'whisker_crypto.js')
+            if os.path.exists(js_path):
+                with open(js_path, 'r', encoding='utf-8') as f:
+                    body = f.read().encode('utf-8')
+                self.send_response(200)
+                self._send_cors_headers()
+                self.send_header('Content-Type', 'application/javascript; charset=utf-8')
+                self.send_header('Content-Length', str(len(body)))
+                self.send_header('Cache-Control', 'no-cache')
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            return self._send_json({"error": "whisker_crypto.js not found"}, 404)
 
         if path in ['/widget-demo.html', '/embed-demo.html', '/widget-demo', '/embed-demo']:
             srv_url = self._get_server_url()
@@ -1105,6 +1204,7 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
         s_name = self.db.get_setting('server_name') or getattr(WhiskerServerHandler, 'server_name', 'Whisker Home Server')
         if invite_host_uuid:
             self.db.add_client_host_approval(client_uuid, invite_host_uuid)
+            WhiskerServerHandler.guest_last_seen[client_uuid] = time.time()
 
             event_id = f"evt_{int(time.time()*1000)}_{random.randint(100,999)}"
             payload = {
@@ -1169,25 +1269,28 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
             target_hosts = available_hosts
 
         self.db.add_request(uuid, name, reason, client_type=client_type, target_host_uuid=target_host_uuid)
-        event_id = f"evt_{int(time.time()*1000)}_{random.randint(100,999)}"
-        payload = {
-            "event": "visitor",
-            "eventId": event_id,
-            "uuid": uuid,
-            "name": name,
-            "reason": reason,
-            "client_type": client_type,
-            "target_host_uuid": target_host_uuid or "",
-            "server_address": self._get_server_url()
-        }
-
-        for host in target_hosts:
+        base_event_id = f"evt_{int(time.time()*1000)}_{random.randint(100,999)}"
+        first_event_id = None
+        for idx, host in enumerate(target_hosts):
+            event_id = base_event_id if idx == 0 else f"{base_event_id}_{idx}"
+            if first_event_id is None:
+                first_event_id = event_id
+            payload = {
+                "event": "visitor",
+                "eventId": event_id,
+                "uuid": uuid,
+                "name": name,
+                "reason": reason,
+                "client_type": client_type,
+                "target_host_uuid": target_host_uuid or "",
+                "server_address": self._get_server_url()
+            }
             self.db.add_host_event(host['uuid'], event_id, "visitor", payload)
             self._notify_host_streams(host['uuid'], "visitor", payload)
             if host.get('push_token'):
                 self._send_fcm_tickle(host['push_token'], event_id=event_id, event_type="visitor", username=host.get('username'))
 
-        return self._send_json({"status": "queued", "eventId": event_id})
+        return self._send_json({"status": "queued", "eventId": first_event_id})
 
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
@@ -1231,18 +1334,30 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
                     WhiskerServerHandler.admin_tokens[token] = exp
                 return self._send_json({"status": "ok", "token": token, "expires_at": int(exp * 1000)})
 
-            if action in ['admin_config', 'save_config']:
-                if not self._is_admin_authenticated():
+            if action in ['admin_logout', 'logout_admin']:
+                adm_tok = self._extract_admin_token(body=body)
+                if adm_tok:
+                    with WhiskerServerHandler.streams_lock:
+                        WhiskerServerHandler.admin_tokens.pop(adm_tok, None)
+                return self._send_json({"status": "ok", "success": True})
+
+            if action in ['admin_overview'] or (action in ['sync', 'status', 'ping'] and not (body.get('uuid') or body.get('client_uuid')) and self._is_admin_authenticated(body=body)):
+                if not self._is_admin_authenticated(body=body):
                     return self._send_json({"error": "Admin authentication required"}, 401)
-                s_name = body.get('server_name')
+                return self._send_json(self._build_admin_overview())
+
+            if action in ['admin_config', 'save_config']:
+                if not self._is_admin_authenticated(body=body):
+                    return self._send_json({"error": "Admin authentication required"}, 401)
+                s_name = (body.get('server_name') or '').strip()
                 if s_name:
                     self.db.set_setting('server_name', s_name)
                     WhiskerServerHandler.server_name = s_name
-                f_path = body.get('files_storage_path')
+                f_path = (body.get('files_storage_path') or '').strip()
                 if f_path:
                     self.db.set_setting('files_storage_path', f_path)
                     WhiskerServerHandler.files_storage_path = f_path
-                new_pwd = body.get('new_admin_password')
+                new_pwd = (body.get('new_admin_password') or '').strip()
                 if new_pwd:
                     self.db.set_setting('admin_password', new_pwd)
                     WhiskerServerHandler.admin_password = new_pwd
@@ -1267,6 +1382,14 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
                     req = self.db.get_request(uuid_param)
                     if req:
                         return self._handle_guest_sse(uuid_param)
+                    if str(uuid_param).startswith('direct_'):
+                        with WhiskerServerHandler.calls_lock:
+                            has_direct = any(
+                                c.get('is_direct') and c.get('client_uuid') == uuid_param and c.get('status') in ['RINGING', 'ACTIVE']
+                                for c in WhiskerServerHandler.active_calls.values()
+                            )
+                        if has_direct:
+                            return self._handle_guest_sse(uuid_param)
                 return self._send_json({"error": "Unauthorized event stream request"}, 401)
 
             # Message List via POST /api/host
@@ -1453,8 +1576,8 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
                     "servername": s_name
                 })
 
-            # Check server initialization for all other host actions
-            if not self._is_initialized():
+            # Check server initialization for all other host actions (unless authenticated as Web Admin)
+            if not self._is_initialized() and not self._is_admin_authenticated(body=body):
                 return self._send_json(
                     {"error": "Server is not initialized. Please connect your Whisker mobile app first."},
                     503
@@ -1470,7 +1593,10 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
                     visitor_req = self.db.get_request(uuid_param)
                     if visitor_req:
                         target_host = self._resolve_target_host(uuid_param, visitor_req.get('target_host_uuid'))
-                        is_host_online = bool(target_host and WhiskerServerHandler.host_streams.get(target_host['uuid']))
+                        target_h_uuid = target_host['uuid'] if target_host else None
+                        with WhiskerServerHandler.streams_lock:
+                            has_h_stream = bool(target_h_uuid and WhiskerServerHandler.host_streams.get(target_h_uuid))
+                        is_host_online = bool(target_h_uuid and (has_h_stream or (time.time() - WhiskerServerHandler.host_last_seen.get(target_h_uuid, 0) < 35)))
                         target_host_name = target_host.get('username') or target_host.get('device_name') or 'Primary Device' if target_host else 'Mobile App'
 
                         resp = {
@@ -1547,18 +1673,24 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
                 msg = self.db.get_message_by_id(str(msg_id_str))
                 if not msg:
                     return self._send_json({"error": "Message not found"}, 404)
-                return self._send_json({
+                fp = msg['file_path']
+                fname = os.path.basename(str(fp)) if fp and not str(fp).startswith('data:') else None
+                resp_obj = {
                     "status": "ok",
                     "id": msg['id'],
                     "clientUuid": msg['client_uuid'],
                     "sender": msg['sender'],
                     "text": msg['text'],
-                    "filePath": msg['file_path'],
+                    "filePath": fp,
                     "createdAt": msg['created_at'],
                     "previousMessageId": msg['previous_message_id'],
                     "is_encrypted": bool(msg.get('is_encrypted', 0)),
                     "isEncrypted": bool(msg.get('is_encrypted', 0))
-                })
+                }
+                if fname:
+                    resp_obj["filename"] = fname
+                    resp_obj["fileName"] = fname
+                return self._send_json(resp_obj)
 
             elif action in ['register_push', 'update_push']:
                 clean_token = self._extract_clean_push_token(body)
@@ -1602,17 +1734,31 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
                 return self._send_json({"error": "Missing api_key"}, 400)
 
             elif action in ['direct_calls', 'allow_direct_calls']:
-                host = self._authorize_host()
-                if not host: return
+                is_web_admin = self._is_admin_authenticated(body=body)
+                if is_web_admin:
+                    host_uuid = body.get('host_uuid') or body.get('uuid') or body.get('target_uuid')
+                    host = self.db.get_host(host_uuid) if host_uuid else self.db.get_admin_host()
+                    if not host:
+                        return self._send_json({"error": "Target mobile host not found"}, 404)
+                else:
+                    host = self._authorize_host()
+                    if not host: return
                 host_uuid = host["uuid"]
-                allow = 1 if body.get('allow_direct_calls') or body.get('enabled') else 0
+                allow = 1 if (body.get('allow_direct_calls') or body.get('enabled')) else 0
                 self.db.update_host(host_uuid, allow_direct_calls=allow)
                 print(f"⚡ [Direct Calls] Host '{host.get('username') or host_uuid}' updated allow_direct_calls to {bool(allow)}")
-                return self._send_json({"status": "ok", "message": "Direct calls setting updated", "allow_direct_calls": bool(allow)})
+                return self._send_json({"status": "ok", "success": True, "message": "Direct calls setting updated", "allow_direct_calls": bool(allow)})
 
             elif action in ['widget_access', 'allow_widget']:
-                host = self._authorize_host()
-                if not host: return
+                is_web_admin = self._is_admin_authenticated(body=body)
+                if is_web_admin:
+                    host_uuid = body.get('host_uuid') or body.get('uuid') or body.get('target_uuid')
+                    host = self.db.get_host(host_uuid) if host_uuid else self.db.get_admin_host()
+                    if not host:
+                        return self._send_json({"error": "Target mobile host not found"}, 404)
+                else:
+                    host = self._authorize_host()
+                    if not host: return
                 host_uuid = host["uuid"]
                 allow = 1 if (body.get('allow_widget') is True or body.get('allow_widget_access') is True or body.get('enabled') is True or body.get('allow') is True) else 0
                 if 'allow_widget' in body and not body['allow_widget']:
@@ -1623,7 +1769,7 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
                     allow = 0
                 self.db.update_host(host_uuid, allow_widget=allow)
                 print(f"⚡ [Widget Access] Host '{host.get('username') or host_uuid}' updated allow_widget to {bool(allow)}")
-                return self._send_json({"status": "ok", "message": "Widget access setting updated", "allow_widget": bool(allow)})
+                return self._send_json({"status": "ok", "success": True, "message": "Widget access setting updated", "allow_widget": bool(allow)})
 
             elif action in ['ack', 'clear_event']:
                 token = self._get_auth_token(body)
@@ -1664,9 +1810,59 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
 
                 return self._send_json({"error": "Unauthorized access key", "status": "UNAUTHORIZED"}, 401)
 
+            elif action in ['host_offline', 'disconnect', 'offline']:
+                token = self._get_auth_token(body)
+                if not token:
+                    return self._send_json({"error": "Access Key required", "status": "UNAUTHORIZED"}, 401)
+                matched_host = None
+                for h in self.db.get_hosts():
+                    if h.get('pin_token') == token:
+                        matched_host = h
+                        break
+                if matched_host:
+                    h_uuid = matched_host['uuid']
+                    WhiskerServerHandler.host_last_seen.pop(h_uuid, None)
+                    with WhiskerServerHandler.streams_lock:
+                        WhiskerServerHandler.host_streams.pop(h_uuid, None)
+                        active_guest_uuids = list(WhiskerServerHandler.guest_streams.keys())
+                    if active_guest_uuids:
+                        approved_for_host = {c.get('uuid') for c in self.db.get_approved_clients_for_host(h_uuid)}
+                        presence_payload = {
+                            "event": "presence",
+                            "type": "host_offline",
+                            "host_uuid": h_uuid,
+                            "host_online": False
+                        }
+                        for g_uuid in active_guest_uuids:
+                            req_g = self.db.get_request(g_uuid)
+                            if g_uuid in approved_for_host or (req_g and req_g.get('target_host_uuid') == h_uuid):
+                                self._notify_guest_streams(g_uuid, presence_payload)
+                    print(f"🔌 [Whisker Server] Host '{matched_host.get('username') or h_uuid}' explicitly went offline")
+                    return self._send_json({"status": "ok", "success": True, "offline": True})
+
+                client_req = next((r for r in self.db.get_requests() if r.get('token') == token), None)
+                if client_req:
+                    c_uuid = client_req['uuid']
+                    WhiskerServerHandler.guest_last_seen.pop(c_uuid, None)
+                    with WhiskerServerHandler.streams_lock:
+                        WhiskerServerHandler.guest_streams.pop(c_uuid, None)
+                    return self._send_json({"status": "ok", "success": True, "offline": True})
+
+                return self._send_json({"error": "Unauthorized access key", "status": "UNAUTHORIZED"}, 401)
+
             elif action in ['create_invite', 'invite']:
-                host = self._authorize_host()
-                if not host: return
+                is_web_admin = self._is_admin_authenticated(body=body)
+                if is_web_admin:
+                    req_host_uuid = body.get('host_uuid') or body.get('target_host_uuid')
+                    host = self.db.get_host(req_host_uuid) if req_host_uuid else self.db.get_admin_host()
+                    if not host:
+                        approved_hosts = [h for h in self.db.get_hosts() if h.get('status') == 'APPROVED']
+                        host = approved_hosts[0] if approved_hosts else None
+                    if not host:
+                        return self._send_json({"error": "Pair at least one mobile app before generating invites."}, 400)
+                else:
+                    host = self._authorize_host()
+                    if not host: return
                 if host.get('status') != 'APPROVED':
                     return self._send_json({"error": "Approved host privileges required to create invites"}, 403)
                 host_uuid = host["uuid"]
@@ -1676,71 +1872,186 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
                     code = ''.join(random.choices(string.ascii_letters + string.digits, k=5))
 
                 clean_push_token = self._extract_clean_push_token(body)
-                if clean_push_token and host.get('push_token') != clean_push_token:
+                if not is_web_admin and clean_push_token and host.get('push_token') != clean_push_token:
                     self.db.update_host(host_uuid, push_token=clean_push_token)
                     print(f"[Whisker Server] 📲 Host FCM Push Token synced during create_invite: {clean_push_token[:16]}... for host '{host.get('username') or host_uuid}'")
 
                 self.db.add_invite(code, name, host_uuid)
-                proto = 'https' if self.headers.get('X-Forwarded-Proto') == 'https' else 'http'
-                host_hdr = self.headers.get('Host') or f"localhost:{self.server.server_port}"
-                invite_url = f"{proto}://{host_hdr}/invite/{code}"
+                invite_url = f"{self._get_server_url()}/invite/{code}"
                 host_label = host.get('username') or host_uuid
                 print(f"🎟️ [Whisker Invite Created] Code: '{code}' for '{name}' by host '{host_label}'")
+
+                if is_web_admin:
+                    inv_event_id = f"evt_{int(time.time()*1000)}_{random.randint(100,999)}"
+                    inv_payload = {
+                        "event": "invites_updated",
+                        "eventId": inv_event_id,
+                        "reason": "created",
+                        "timestamp": int(time.time() * 1000),
+                        "server_address": self._get_server_url()
+                    }
+                    self.db.add_host_event(host_uuid, inv_event_id, "invites_updated", inv_payload)
+                    self._notify_host_streams(host_uuid, "invites_updated", inv_payload)
+                    if host.get('push_token'):
+                        self._send_fcm_tickle(host['push_token'], event_id=inv_event_id, event_type="invites_updated", username=host.get('username'))
+
                 return self._send_json({
                     "status": "ok",
                     "success": True,
                     "code": code,
                     "name": name,
+                    "host_uuid": host_uuid,
                     "url": invite_url,
                     "created_at": int(time.time() * 1000)
                 })
 
             elif action in ['delete_invite', 'revoke_invite']:
-                host = self._authorize_host()
-                if not host: return
-                host_uuid = host["uuid"]
+                is_web_admin = self._is_admin_authenticated(body=body)
+                host = None
+                if not is_web_admin:
+                    host = self._authorize_host()
+                    if not host: return
+                host_uuid = host["uuid"] if host else None
                 code = body.get('code')
                 if code:
                     invites = self.db.get_invites()
                     target_inv = next((inv for inv in invites if inv.get('code') == code), None)
-                    is_admin = (host.get('is_admin', 0) == 1)
+                    is_admin = is_web_admin or (host.get('is_admin', 0) == 1)
                     if target_inv and (is_admin or target_inv.get('host_uuid') == host_uuid):
                         self.db.delete_invite(code)
-                        print(f"🎟️ [Whisker Server] Deleted invite code '{code}' by host '{host.get('username') or host_uuid}'")
+                        actor = "Web Admin" if is_web_admin else (host.get('username') or host_uuid)
+                        print(f"🎟️ [Whisker Server] Deleted invite code '{code}' by '{actor}'")
+                        if is_web_admin and target_inv.get('host_uuid'):
+                            inv_host_uuid = target_inv['host_uuid']
+                            inv_host = self.db.get_host(inv_host_uuid)
+                            if inv_host:
+                                inv_event_id = f"evt_{int(time.time()*1000)}_{random.randint(100,999)}"
+                                inv_payload = {
+                                    "event": "invites_updated",
+                                    "eventId": inv_event_id,
+                                    "reason": "deleted",
+                                    "timestamp": int(time.time() * 1000),
+                                    "server_address": self._get_server_url()
+                                }
+                                self.db.add_host_event(inv_host_uuid, inv_event_id, "invites_updated", inv_payload)
+                                self._notify_host_streams(inv_host_uuid, "invites_updated", inv_payload)
+                                if inv_host.get('push_token'):
+                                    self._send_fcm_tickle(inv_host['push_token'], event_id=inv_event_id, event_type="invites_updated", username=inv_host.get('username'))
                     elif not target_inv:
                         self.db.delete_invite(code)
                 return self._send_json({"status": "ok", "success": True})
 
             elif action in ['invites', 'get_invites']:
+                if self._is_admin_authenticated(body=body):
+                    return self._send_json({"status": "ok", "invites": self.db.get_invites()})
                 host = self._authorize_host()
                 if not host: return
                 return self._send_json({"status": "ok", "invites": self.db.get_invites(host["uuid"])})
 
-            elif action in ['transfer_admin']:
-                host = self._authorize_host()
-                if not host: return
-                if host.get('is_admin', 0) != 1:
-                    return self._send_json({"error": "Only current admin can transfer admin rights"}, 403)
-                new_admin_uuid = body.get('target_uuid') or body.get('uuid')
+            elif action in ['transfer_admin', 'switch_admin']:
+                is_web_admin = self._is_admin_authenticated(body=body)
+                host = None
+                if not is_web_admin:
+                    host = self._authorize_host()
+                    if not host: return
+                    if host.get('is_admin', 0) != 1:
+                        return self._send_json({"error": "Only current admin can transfer admin rights"}, 403)
+                new_admin_uuid = body.get('target_uuid') or body.get('host_uuid') or body.get('uuid')
                 if not new_admin_uuid:
                     return self._send_json({"error": "target_uuid required"}, 400)
                 target = self.db.get_host(new_admin_uuid)
                 if not target:
                     return self._send_json({"error": "Target mobile host not found"}, 404)
                 self.db.transfer_admin(new_admin_uuid)
-                print(f"👑 [Whisker Admin] Admin rights transferred from '{host.get('username')}' to '{target.get('username')}'")
+                actor = "Web Admin" if is_web_admin else host.get('username')
+                print(f"👑 [Whisker Admin] Admin rights transferred by '{actor}' to '{target.get('username')}'")
                 return self._send_json({"status": "ok", "success": True, "new_admin_uuid": new_admin_uuid})
 
+            elif action in ['approve_host', 'reject_host']:
+                is_web_admin = self._is_admin_authenticated(body=body)
+                host = None
+                if not is_web_admin:
+                    host = self._authorize_host()
+                    if not host: return
+                    if host.get('is_admin', 0) != 1:
+                        return self._send_json({"error": "Only admin can approve or reject mobile apps"}, 403)
+                target_host_uuid = body.get('host_uuid') or body.get('target_uuid') or body.get('uuid')
+                if not target_host_uuid:
+                    return self._send_json({"error": "Missing host_uuid"}, 400)
+                target_h = self.db.get_host(target_host_uuid)
+                if not target_h:
+                    return self._send_json({"error": "Mobile host not found"}, 404)
+                new_status = 'APPROVED' if action == 'approve_host' else 'REJECTED'
+                self.db.update_host(target_host_uuid, status=new_status)
+                if target_h.get('push_token'):
+                    extra = 'approved' if action == 'approve_host' else 'rejected'
+                    self._send_fcm_tickle(target_h['push_token'], event_id=target_host_uuid, event_type="mobile_pairing", extra_status=extra, username=target_h.get('username'))
+                actor = "Web Admin" if is_web_admin else (host.get('username') or host['uuid'])
+                print(f"📱 [Whisker Admin] Host '{target_h.get('username')}' marked {new_status} by '{actor}'")
+                return self._send_json({"status": "ok", "success": True, "host_uuid": target_host_uuid, "host_status": new_status})
+
+            elif action in ['approve_client', 'reject_client']:
+                is_web_admin = self._is_admin_authenticated(body=body)
+                host = None
+                if not is_web_admin:
+                    host = self._authorize_host()
+                    if not host: return
+                target_client_uuid = body.get('client_uuid') or body.get('clientUuid') or body.get('uuid') or body.get('target_uuid')
+                if not target_client_uuid:
+                    return self._send_json({"error": "Missing client_uuid"}, 400)
+                client_req = self.db.get_request(target_client_uuid)
+                if not client_req:
+                    return self._send_json({"error": "Client request not found"}, 404)
+                if action == 'approve_client':
+                    target_host_uuid = body.get('host_uuid') or client_req.get('target_host_uuid')
+                    target_h = self.db.get_host(target_host_uuid) if target_host_uuid else self.db.get_admin_host()
+                    if not target_h:
+                        approved_hosts = [h for h in self.db.get_hosts() if h.get('status') == 'APPROVED']
+                        target_h = approved_hosts[0] if approved_hosts else None
+                    if not target_h:
+                        return self._send_json({"error": "No approved mobile host available to pair client with"}, 400)
+                    tok = client_req.get('token') or ''.join(random.choices(string.ascii_letters + string.digits, k=32))
+                    self.db.approve_request(target_client_uuid, tok)
+                    self.db.add_client_host_approval(target_client_uuid, target_h['uuid'])
+                    event_id = f"evt_{int(time.time()*1000)}_{random.randint(100,999)}"
+                    host_name = target_h.get('username') or 'Primary Device'
+                    payload = {
+                        "type": "registration_response",
+                        "event": "approved",
+                        "uuid": target_h['uuid'],
+                        "clientUuid": target_h['uuid'],
+                        "name": host_name,
+                        "host_uuid": target_h['uuid'],
+                        "host_name": host_name,
+                        "token": tok,
+                        "status": "APPROVED",
+                        "eventId": event_id,
+                        "server_address": self._get_server_url(),
+                        "client_type": "MOBILE"
+                    }
+                    self.db.add_guest_event(target_h['uuid'], event_id, target_client_uuid, "registration_response", payload)
+                    self._notify_guest_streams(target_client_uuid, payload)
+                    return self._send_json({"status": "ok", "success": True, "client_uuid": target_client_uuid, "client_status": "APPROVED"})
+                else:
+                    self.db.delete_client_completely(target_client_uuid)
+                    with WhiskerServerHandler.streams_lock:
+                        WhiskerServerHandler.guest_streams.pop(target_client_uuid, None)
+                    WhiskerServerHandler.guest_last_seen.pop(target_client_uuid, None)
+                    return self._send_json({"status": "ok", "success": True, "client_uuid": target_client_uuid, "client_status": "REJECTED"})
+
             elif action in ['delete_client', 'remove_client', 'remove_contact', 'delete_host']:
-                host = self._authorize_host()
-                if not host: return
-                host_uuid = host["uuid"]
-                target_uuid = body.get('uuid') or body.get('clientUuid') or body.get('target_uuid') or body.get('host_uuid')
+                is_web_admin = self._is_admin_authenticated(body=body)
+                host = None
+                if not is_web_admin:
+                    host = self._authorize_host()
+                    if not host: return
+                host_uuid = host["uuid"] if host else "web_admin"
+                target_uuid = body.get('uuid') or body.get('clientUuid') or body.get('client_uuid') or body.get('target_uuid') or body.get('host_uuid')
                 if not target_uuid:
                     return self._send_json({"error": "Missing target uuid"}, 400)
 
-                is_admin = (host.get('is_admin', 0) == 1)
-                host_name = host.get('username') or f"Host ({host_uuid[:6]})"
+                is_admin = is_web_admin or (host.get('is_admin', 0) == 1)
+                host_name = "Web Admin" if is_web_admin else (host.get('username') or f"Host ({host_uuid[:6]})")
 
                 target_host = self.db.get_host(target_uuid)
                 if target_host:
@@ -1750,7 +2061,7 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
                         with WhiskerServerHandler.streams_lock:
                             WhiskerServerHandler.host_streams.pop(target_uuid, None)
                         WhiskerServerHandler.host_last_seen.pop(target_uuid, None)
-                        print(f"🗑️ [Whisker Server] Removed mobile contact '{target_name}' (UUID: {target_uuid}) by host '{host_name}' (UUID: {host_uuid})")
+                        print(f"🗑️ [Whisker Server] Removed mobile contact '{target_name}' (UUID: {target_uuid}) by '{host_name}'")
                         return self._send_json({"status": "ok", "success": True, "message": f"Mobile contact '{target_name}' removed"})
                     else:
                         return self._send_json({"error": "Unauthorized to remove mobile host"}, 403)
@@ -1767,7 +2078,7 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
                     WhiskerServerHandler.guest_streams.pop(target_uuid, None)
                 WhiskerServerHandler.guest_last_seen.pop(target_uuid, None)
 
-                print(f"🗑️ [Whisker Server] Removed approved caller '{target_name}' (UUID: {target_uuid}) by host '{host_name}' (UUID: {host_uuid})")
+                print(f"🗑️ [Whisker Server] Removed approved caller '{target_name}' (UUID: {target_uuid}) by '{host_name}'")
                 return self._send_json({"status": "ok", "success": True, "message": f"Approved caller '{target_name}' removed"})
 
             elif action in ['claim_remote_invite']:
@@ -1870,9 +2181,12 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
                         target_rec = target_host.get('username') if target_host else 'Host'
                         sender_snd = caller_client.get('name') or 'Visitor'
                         _, rel_p, safe_fn, _ = save_uploaded_file(self.db, target_rec, sender_snd, filename, f_bytes)
+                        uploaded_resp = {"status": "ok", "url": rel_p, "filePath": rel_p, "filename": safe_fn, "fileName": safe_fn}
                         if target_host:
                             is_enc = 1 if (body.get('is_encrypted') or body.get('isEncrypted') or body.get('encrypted')) else 0
                             msg_id, prev_id = self.db.add_message(caller_client['uuid'], target_host['uuid'], 'guest', text, rel_p, is_encrypted=is_enc)
+                            uploaded_resp["messageId"] = msg_id
+                            uploaded_resp["id"] = msg_id
                             event_id = f"evt_{int(time.time()*1000)}_{random.randint(100,999)}"
                             payload = {
                                 "event": "message",
@@ -1887,6 +2201,8 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
                                 "isEncrypted": bool(is_enc),
                                 "filePath": rel_p,
                                 "file": rel_p,
+                                "filename": safe_fn,
+                                "fileName": safe_fn,
                                 "timestamp": int(time.time() * 1000),
                                 "client_type": caller_client.get('client_type', 'WEB'),
                                 "server_address": self._get_server_url()
@@ -1895,7 +2211,7 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
                             self._notify_host_streams(target_host['uuid'], "message", payload)
                             if target_host.get('push_token'):
                                 self._send_fcm_tickle(target_host['push_token'], event_id=event_id, event_type="message", username=target_host.get('username'))
-                        return self._send_json({"status": "ok", "url": rel_p, "filePath": rel_p})
+                        return self._send_json(uploaded_resp)
                     elif host:
                         target_rec = client_id or 'Guest'
                         sender_snd = host.get('username') or 'Host'
@@ -1909,6 +2225,23 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
                 return self._send_json({"error": f"Unknown action: {action}"}, 400)
 
         return self._send_json({"error": "Endpoint not found"}, 404)
+
+    def _should_route_to_guest(self, client_uuid, host_uuid, target_host, client_req, approved_clients):
+        if target_host is None:
+            return True
+        is_member_of_host = any(c.get('uuid') == client_uuid for c in approved_clients)
+        if not (client_req and (client_req.get('status') == 'APPROVED' or client_req.get('req_status') == 'APPROVED') and is_member_of_host):
+            return False
+        with WhiskerServerHandler.streams_lock:
+            guest_stream = bool(WhiskerServerHandler.guest_streams.get(client_uuid))
+            host_stream = bool(WhiskerServerHandler.host_streams.get(client_uuid))
+        if guest_stream != host_stream:
+            return guest_stream
+        g_seen = WhiskerServerHandler.guest_last_seen.get(client_uuid, 0)
+        h_seen = WhiskerServerHandler.host_last_seen.get(client_uuid, 0)
+        if g_seen != h_seen:
+            return g_seen > h_seen
+        return (client_req.get('created_at') or 0) >= (target_host.get('created_at') or 0)
 
     def _handle_host_response(self, body):
         token = self._get_auth_token(body)
@@ -1938,11 +2271,99 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
         if host and host.get('status') != 'APPROVED':
             return self._send_json({"error": "Host not approved", "status": "UNAUTHORIZED"}, 401)
 
-        if not host and not caller_client:
-            return self._send_json({"error": "Unauthorized access key", "status": "UNAUTHORIZED"}, 401)
-
         resp_type = body.get('type')
         resp_event = body.get('event')
+        action_name = body.get('action')
+
+        if not host and not caller_client:
+            if client_uuid and str(client_uuid).startswith('direct_'):
+                is_direct_req = bool(body.get('is_direct_call'))
+                call_id = body.get('call_id')
+                if action_name == 'call' or resp_type in ['webrtc_call_initiate', 'call'] or resp_event in ['call_initiate', 'call']:
+                    if not is_direct_req:
+                        return self._send_json({"error": "Direct call flag required"}, 403)
+                    target_host_uuid = body.get('host_uuid') or body.get('target_host_uuid') or body.get('targetHostUuid')
+                    approved_direct_hosts = [
+                        h for h in self.db.get_hosts()
+                        if h.get('status') == 'APPROVED' and h.get('allow_direct_calls', 0) == 1
+                    ]
+                    target_direct_host = None
+                    if target_host_uuid:
+                        target_direct_host = next((h for h in approved_direct_hosts if h.get('uuid') == target_host_uuid), None)
+                    elif approved_direct_hosts:
+                        target_direct_host = approved_direct_hosts[0]
+                    if not target_direct_host:
+                        return self._send_json({"error": "Direct calls are not enabled for this host"}, 403)
+                    call_id = call_id or f"call_{int(time.time()*1000)}_{random.randint(1000,9999)}"
+                    caller_name = body.get('name') or 'Direct Caller'
+                    self._register_call(
+                        call_id,
+                        target_direct_host['uuid'],
+                        client_uuid,
+                        caller_name=caller_name,
+                        initiator="guest",
+                        is_direct=True,
+                        video=bool(body.get('video', True))
+                    )
+                    event_id = f"evt_{int(time.time()*1000)}_{random.randint(100,999)}"
+                    payload = {
+                        "event": "call",
+                        "eventId": event_id,
+                        "call_id": call_id,
+                        "uuid": client_uuid,
+                        "name": caller_name,
+                        "reason": body.get('reason') or '',
+                        "is_direct_call": True,
+                        "sdp": body.get('sdp', ''),
+                        "video": bool(body.get('video', True)),
+                        "client_type": "WEB",
+                        "server_address": self._get_server_url()
+                    }
+                    self.db.add_host_event(target_direct_host['uuid'], event_id, "call", payload)
+                    self._notify_host_streams(target_direct_host['uuid'], "call", payload)
+                    if target_direct_host.get('push_token'):
+                        self._send_fcm_tickle(target_direct_host['push_token'], event_id=event_id, event_type="call", username=target_direct_host.get('username'))
+                    return self._send_json({"status": "ok", "call_id": call_id, "message": "Direct call routed to host"})
+
+                if action_name in ['signal', 'hangup'] or resp_type in ['webrtc_ice_candidate', 'webrtc_call_hangup', 'call_declined', 'call_ended'] or resp_event in ['ice_candidate', 'hangup', 'call_ended', 'call_declined']:
+                    with WhiskerServerHandler.calls_lock:
+                        session = WhiskerServerHandler.active_calls.get(call_id) if call_id else None
+                    if session and session.get('is_direct') and session.get('client_uuid') == client_uuid:
+                        target_h_uuid = session['host_uuid']
+                        event_id = f"evt_{int(time.time()*1000)}_{random.randint(100,999)}"
+                        if action_name == 'hangup' or resp_type in ['webrtc_call_hangup', 'call_declined', 'call_ended'] or resp_event in ['hangup', 'call_ended', 'call_declined']:
+                            self._update_call_status(call_id, "ENDED", client_uuid=client_uuid, host_uuid=target_h_uuid)
+                            payload = {
+                                "event": "hangup",
+                                "eventId": event_id,
+                                "call_id": call_id,
+                                "uuid": client_uuid,
+                                "is_direct_call": True,
+                                "status": body.get("status", "ended"),
+                                "reason": body.get("reason", "ended"),
+                                "server_address": self._get_server_url()
+                            }
+                            self.db.add_host_event(target_h_uuid, event_id, "hangup", payload)
+                            self._notify_host_streams(target_h_uuid, "hangup", payload)
+                            return self._send_json({"status": "ok", "message": "Direct call hangup routed"})
+                        payload = {
+                            "event": "signal",
+                            "eventId": event_id,
+                            "call_id": call_id,
+                            "uuid": client_uuid,
+                            "is_direct_call": True,
+                            "type": resp_type or resp_event or "webrtc_ice_candidate",
+                            "sdp": body.get('sdp', ''),
+                            "candidate": body.get('candidate'),
+                            "client_type": "WEB",
+                            "server_address": self._get_server_url()
+                        }
+                        self.db.add_host_event(target_h_uuid, event_id, "signal", payload)
+                        self._notify_host_streams(target_h_uuid, "signal", payload)
+                        return self._send_json({"status": "ok", "message": "Direct call signal routed"})
+                    return self._send_json({"error": "No matching active direct call"}, 403)
+
+            return self._send_json({"error": "Unauthorized access key", "status": "UNAUTHORIZED"}, 401)
 
         if caller_client:
             member_uuid = caller_client["uuid"]
@@ -1961,10 +2382,37 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
             if resp_type in ['chat_message', 'message'] or (body.get('sender') == 'phone' or 'text' in body):
                 text = body.get('text', '')
                 file_path = body.get('filePath') or body.get('file')
+                safe_fn = body.get('filename') or body.get('fileName')
+                if file_path and (file_path.startswith('data:') or (isinstance(file_path, str) and len(file_path) > 100 and not file_path.startswith('/api/host'))):
+                    try:
+                        import base64
+                        b64_content = file_path
+                        if ',' in b64_content:
+                            b64_content = b64_content.split(',', 1)[1]
+                        f_bytes = base64.b64decode(b64_content)
+                        orig_fname = safe_fn or text or f"file_{int(time.time())}.bin"
+                        target_rec = target_host.get('username') or target_host['uuid']
+                        sender_snd = caller_client.get('name') or 'Member'
+                        _, rel_p, saved_fn, _ = save_uploaded_file(self.db, target_rec, sender_snd, orig_fname, f_bytes)
+                        file_path = rel_p
+                        safe_fn = saved_fn
+                        if not text or text == orig_fname:
+                            text = saved_fn
+                    except Exception as e:
+                        print(f"Base64 auto-save error for member response: {e}")
                 if text or file_path:
                     is_enc = 1 if (body.get('is_encrypted') or body.get('isEncrypted') or body.get('encrypted')) else 0
+                    if is_enc and not file_path:
+                        existing_dup = next(
+                            (m for m in self.db.get_messages(member_uuid)
+                             if m.get('sender') == 'guest' and m.get('is_encrypted') == 1 and not m.get('file_path') and m.get('text') == text),
+                            None
+                        )
+                        if existing_dup:
+                            return self._send_json({"message": "Duplicate message ignored", "messageId": existing_dup["id"], "deduplicated": True})
                     msg_id, prev_id = self.db.add_message(member_uuid, target_host['uuid'], 'guest', text, file_path, is_encrypted=is_enc)
                     event_id = f"evt_{int(time.time()*1000)}_{random.randint(100,999)}"
+                    resolved_fn = safe_fn or (os.path.basename(str(file_path)) if file_path and not str(file_path).startswith('data:') else None)
                     payload = {
                         "event": "message",
                         "eventId": event_id,
@@ -1978,6 +2426,8 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
                         "isEncrypted": bool(is_enc),
                         "filePath": file_path,
                         "file": file_path,
+                        "filename": resolved_fn,
+                        "fileName": resolved_fn,
                         "timestamp": int(time.time() * 1000),
                         "client_type": "MOBILE",
                         "server_address": self._get_server_url()
@@ -2054,8 +2504,28 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
         client_req = self.db.get_request(client_uuid)
         is_req_approved = (client_req is not None and (client_req.get('status') == 'APPROVED' or client_req.get('req_status') == 'APPROVED'))
         is_approved = (target_host is not None) or any(c['uuid'] == client_uuid for c in approved_clients) or is_req_approved
+        route_to_host = (target_host is not None) and (not self._should_route_to_guest(client_uuid, host_uuid, target_host, client_req, approved_clients))
 
-        if not is_approved and resp_type not in ['registration_response', 'mobile_pairing_response', 'delete_client', 'remove_contact']:
+        is_direct_reply = False
+        if client_uuid and str(client_uuid).startswith('direct_'):
+            call_id = body.get('call_id')
+            is_call_signal = (
+                resp_type in ['webrtc_call_answer', 'webrtc_ice_candidate', 'webrtc_call_hangup', 'call_declined', 'call_rejected', 'call_ended']
+                or resp_event in ['call_answered', 'ice_candidate', 'call_ended', 'call_declined', 'call_rejected', 'hangup']
+            )
+            if is_call_signal:
+                with WhiskerServerHandler.calls_lock:
+                    session = WhiskerServerHandler.active_calls.get(call_id) if call_id else None
+                    if not session:
+                        session = next(
+                            (c for c in WhiskerServerHandler.active_calls.values()
+                             if c.get('is_direct') and c.get('host_uuid') == host_uuid and c.get('client_uuid') == client_uuid),
+                            None
+                        )
+                if session and session.get('is_direct') and session.get('host_uuid') == host_uuid and session.get('client_uuid') == client_uuid:
+                    is_direct_reply = True
+
+        if not is_approved and not is_direct_reply and resp_type not in ['registration_response', 'mobile_pairing_response', 'delete_client', 'remove_contact']:
             return self._send_json({"error": "Host not paired with this client"}, 403)
 
         if resp_type in ['delete_client', 'remove_contact']:
@@ -2103,6 +2573,7 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
                 if target_h and target_h.get('push_token'):
                     self._send_fcm_tickle(target_h['push_token'], event_id=target_host_uuid, event_type="mobile_pairing", extra_status="approved", username=target_h.get('username'))
                 print(f"✅ [Whisker Server] Approved companion mobile app '{target_h.get('username') if target_h else target_host_uuid}' (UUID: {target_host_uuid}) by host '{host.get('username') or host_uuid}'")
+            return self._send_json({"status": "ok", "message": "Companion mobile app approved"})
                     
         elif resp_type == 'mobile_pairing_response' and resp_event in ['rejected', 'delete', 'deleted', 'remove']:
             target_host_uuid = body.get('uuid') or body.get('host_uuid')
@@ -2120,6 +2591,7 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
                     if target_h and target_h.get('push_token'):
                         self._send_fcm_tickle(target_h['push_token'], event_id=target_host_uuid, event_type="mobile_pairing", extra_status="rejected", username=target_h.get('username'))
                     print(f"❌ [Whisker Server] Rejected companion mobile app '{target_name}' (UUID: {target_host_uuid}) by host '{host.get('username') or host_uuid}'")
+            return self._send_json({"status": "ok", "message": "Companion mobile app response processed"})
                     
         elif resp_type in ['chat_message', 'message'] and (body.get('sender') == 'phone' or 'text' in body):
             text = body.get('text', '')
@@ -2132,7 +2604,7 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
                         b64_content = b64_content.split(',', 1)[1]
                     f_bytes = base64.b64decode(b64_content)
                     orig_fname = body.get('filename') or body.get('fileName') or text or f"file_{int(time.time())}.bin"
-                    target_rec = target_host.get('username') if target_host else (client_req.get('name') if client_req else client_uuid)
+                    target_rec = target_host.get('username') if route_to_host else (client_req.get('name') if client_req else client_uuid)
                     sender_snd = host.get('username') or 'Mobile App'
                     _, rel_p, safe_fn, _ = save_uploaded_file(self.db, target_rec, sender_snd, orig_fname, f_bytes)
                     file_path = rel_p
@@ -2161,9 +2633,10 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
                 body['server_address'] = self._get_server_url()
                 body['client_type'] = "MOBILE"
 
-                # If target is a companion mobile app on the same server, route as host event
-                if target_host:
+                # If target is actively connected as a companion mobile app on the same server, route as host event
+                if route_to_host:
                     event_id = f"evt_{int(time.time()*1000)}_{random.randint(100,999)}"
+                    rel_fname = body.get('filename') or body.get('fileName') or (os.path.basename(str(file_path)) if file_path and not str(file_path).startswith('data:') else None)
                     payload = {
                         "event": "message",
                         "eventId": event_id,
@@ -2180,13 +2653,16 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
                         "client_type": "MOBILE",
                         "server_address": self._get_server_url()
                     }
+                    if rel_fname:
+                        payload["filename"] = rel_fname
+                        payload["fileName"] = rel_fname
                     self.db.add_host_event(target_host['uuid'], event_id, "message", payload)
                     self._notify_host_streams(target_host['uuid'], "message", payload)
                     if target_host.get('push_token'):
                         self._send_fcm_tickle(target_host['push_token'], event_id=event_id, event_type="message", username=target_host.get('username'))
                     return self._send_json({"message": "Message routed to companion mobile app", "messageId": msg_id})
 
-        if target_host and (resp_type in ['webrtc_call_initiate', 'call'] or resp_event in ['call_initiate', 'call']):
+        if route_to_host and (resp_type in ['webrtc_call_initiate', 'call'] or resp_event in ['call_initiate', 'call']):
             call_id = body.get('call_id') or f"call_{int(time.time()*1000)}_{random.randint(1000,9999)}"
             self._register_call(call_id, target_host['uuid'], host_uuid, caller_name=host.get('username') or 'Mobile App', initiator="host", is_direct=False, video=body.get('video', True))
             event_id = f"evt_{int(time.time()*1000)}_{random.randint(100,999)}"
@@ -2207,7 +2683,7 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
                 self._send_fcm_tickle(target_host['push_token'], event_id=event_id, event_type="call", username=target_host.get('username'))
             return self._send_json({"message": "Call routed to companion mobile app", "call_id": call_id})
 
-        if target_host and (resp_type in ['webrtc_call_answer', 'webrtc_ice_candidate'] or resp_event in ['call_answered', 'ice_candidate']):
+        if route_to_host and (resp_type in ['webrtc_call_answer', 'webrtc_ice_candidate'] or resp_event in ['call_answered', 'ice_candidate']):
             call_id = body.get('call_id')
             if resp_type == 'webrtc_call_answer' or resp_event == 'call_answered':
                 self._update_call_status(call_id, "ACTIVE", client_uuid=host_uuid, host_uuid=target_host['uuid'])
@@ -2227,7 +2703,7 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
             self._notify_host_streams(target_host['uuid'], "signal", payload)
             return self._send_json({"message": "Signal routed to companion mobile app"})
 
-        if target_host and (resp_type in ['webrtc_call_hangup', 'call_declined', 'call_ended'] or resp_event in ['call_ended', 'hangup']):
+        if route_to_host and (resp_type in ['webrtc_call_hangup', 'call_declined', 'call_ended'] or resp_event in ['call_ended', 'hangup']):
             call_id = body.get('call_id')
             self._update_call_status(call_id, "ENDED", client_uuid=host_uuid, host_uuid=target_host['uuid'])
             event_id = f"evt_{int(time.time()*1000)}_{random.randint(100,999)}"
@@ -2333,17 +2809,41 @@ class WhiskerServerHandler(BaseHTTPRequestHandler):
                 WhiskerServerHandler.guest_streams[uuid] = set()
             WhiskerServerHandler.guest_streams[uuid].add(wfile)
 
-        self.db.update_presence(uuid, is_online=True)
+        if not str(uuid).startswith('direct_'):
+            self.db.update_presence(uuid, is_online=True)
 
         try:
             # Deliver any pending stored events
             pending_events = self.db.get_guest_events(uuid)
             now_ms = int(time.time() * 1000)
+            call_signal_types = {
+                'call', 'webrtc_call_initiate', 'call_initiate',
+                'webrtc_call_answer', 'call_answered',
+                'webrtc_ice_candidate', 'ice_candidate',
+                'hangup', 'webrtc_call_hangup', 'call_ended', 'call_declined', 'call_rejected'
+            }
+            ended_call_types = {'hangup', 'webrtc_call_hangup', 'call_ended', 'call_declined', 'call_rejected'}
+            ended_call_ids = set()
+            for ev in pending_events:
+                p = ev.get('payload', '')
+                if isinstance(p, dict):
+                    p_type = str(p.get('type') or p.get('event') or ev.get('type') or '').lower()
+                    p_cid = str(p.get('call_id') or p.get('callId') or '').strip()
+                    if p_cid and p_type in ended_call_types:
+                        ended_call_ids.add(p_cid)
+
             for ev in pending_events:
                 payload = ev.get('payload', '')
                 if isinstance(payload, dict):
                     ev_ts = payload.get('timestamp') or ev.get('created_at', 0)
-                    if ev_ts and (now_ms - ev_ts > 60000):
+                    p_type = str(payload.get('type') or payload.get('event') or ev.get('type') or '').lower()
+                    p_cid = str(payload.get('call_id') or payload.get('callId') or '').strip()
+                    if p_type in call_signal_types:
+                        if p_cid and p_cid in ended_call_ids:
+                            continue
+                        if ev_ts and (now_ms - ev_ts > 15000):
+                            continue
+                    elif ev_ts and (now_ms - ev_ts > 60000):
                         continue
                     payload = json.dumps(payload)
                 msg_line = f"data: {payload}\n\n".encode('utf-8')

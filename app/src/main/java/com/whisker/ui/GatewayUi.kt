@@ -1319,10 +1319,12 @@ fun CompactContactCard(
     val clipboardManager = LocalClipboardManager.current
     val context = LocalContext.current
     val isMobileApp = request.status == "MOBILE_APPROVED" || request.clientType.equals("MOBILE", ignoreCase = true)
+    val isMcp = request.clientType.equals("MCP", ignoreCase = true) || request.name.contains("mcp", ignoreCase = true)
     val isCli = request.clientType.equals("CLI", ignoreCase = true) || request.name.contains("cli", ignoreCase = true) || request.message.contains("CLI", ignoreCase = true)
     val isEmbed = request.clientType.equals("EMBED", ignoreCase = true) || request.clientType.equals("WIDGET", ignoreCase = true) || request.message.contains("embed", ignoreCase = true)
     val rawAddress = request.serverAddress.trimEnd('/')
-    val matchedServer = homeServers.firstOrNull { it.url.trimEnd('/') == rawAddress }
+    val normalizedRaw = GatewayNetworkManager.normalizeServerUrl(rawAddress)
+    val matchedServer = homeServers.firstOrNull { GatewayNetworkManager.normalizeServerUrl(it.url) == normalizedRaw }
         ?: if (rawAddress == "local" || rawAddress.isEmpty()) {
             homeServers.firstOrNull { it.isEnabled } ?: homeServers.firstOrNull()
         } else {
@@ -1382,6 +1384,7 @@ fun CompactContactCard(
                     // Client type badge
                     Surface(
                         color = if (isMobileApp) Color(0xFF8B5CF6).copy(alpha = 0.25f)
+                                else if (isMcp) Color(0xFFF59E0B).copy(alpha = 0.25f)
                                 else if (isCli) Color(0xFF10B981).copy(alpha = 0.25f)
                                 else if (isEmbed) Color(0xFF06B6D4).copy(alpha = 0.25f)
                                 else Color(0xFF3B82F6).copy(alpha = 0.25f),
@@ -1389,12 +1392,14 @@ fun CompactContactCard(
                     ) {
                         Text(
                             text = if (isMobileApp) "📱 Mobile"
+                                   else if (isMcp) "🤖 MCP"
                                    else if (isCli) "⌨️ CLI"
                                    else if (isEmbed) "🌐 Embed"
                                    else "💻 Web",
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (isMobileApp) Color(0xFFA78BFA)
+                                    else if (isMcp) Color(0xFFFCD34D)
                                     else if (isCli) Color(0xFF6EE7B7)
                                     else if (isEmbed) Color(0xFF67E8F9)
                                     else Color(0xFF93C5FD),
@@ -2923,13 +2928,15 @@ fun ApprovalsTab(
                     ) {
                         Row(
                             horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalAlignment = Alignment.Top,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.weight(1f, fill = false)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp)
                             ) {
                                 Box(
                                     modifier = Modifier
@@ -2944,16 +2951,23 @@ fun ApprovalsTab(
                                         modifier = Modifier.size(22.dp)
                                     )
                                 }
-                                Column {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Text(
                                             text = request.name,
                                             fontSize = 15.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = Color.White
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
                                         )
                                         Surface(
                                             color = Color(0xFF8B5CF6).copy(alpha = 0.25f),
@@ -2965,6 +2979,8 @@ fun ApprovalsTab(
                                                 fontSize = 9.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 color = Color(0xFFA78BFA),
+                                                maxLines = 1,
+                                                softWrap = false,
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                             )
                                         }
@@ -2973,7 +2989,9 @@ fun ApprovalsTab(
                                         text = "DEVICE UUID: ${request.uuid}",
                                         fontSize = 10.sp,
                                         fontFamily = FontFamily.Monospace,
-                                        color = Color(0xFFA78BFA).copy(alpha = 0.8f)
+                                        color = Color(0xFFA78BFA).copy(alpha = 0.8f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -2981,7 +2999,9 @@ fun ApprovalsTab(
                             Text(
                                 text = SimpleDateFormat("HH:mm • dd MMM", Locale.getDefault()).format(Date(request.timestamp)),
                                 fontSize = 11.sp,
-                                color = Color.LightGray
+                                color = Color.LightGray,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
 
@@ -3094,34 +3114,59 @@ fun ApprovalsTab(
                     ) {
                         Row(
                             horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalAlignment = Alignment.Top,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp)
+                            ) {
                                 val isEmbedReq = request.clientType.equals("EMBED", ignoreCase = true) || request.message.contains("embed", ignoreCase = true) || request.message.contains("widget", ignoreCase = true)
+                                val isMcpReq = request.clientType.equals("MCP", ignoreCase = true) || request.name.contains("mcp", ignoreCase = true)
                                 val isCliReq = request.clientType.equals("CLI", ignoreCase = true)
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
                                         text = request.name,
                                         fontSize = 16.sp,
                                         fontWeight = FontWeight.ExtraBold,
-                                        color = Color.White
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
                                     Surface(
                                         color = if (isEmbedReq) Color(0xFF06B6D4).copy(alpha = 0.25f)
+                                                else if (isMcpReq) Color(0xFFF59E0B).copy(alpha = 0.25f)
                                                 else if (isCliReq) Color(0xFF10B981).copy(alpha = 0.25f)
                                                 else Color(0xFF3B82F6).copy(alpha = 0.25f),
                                         shape = RoundedCornerShape(6.dp),
-                                        border = BorderStroke(1.dp, if (isEmbedReq) Color(0xFF06B6D4).copy(alpha = 0.6f) else if (isCliReq) Color(0xFF10B981).copy(alpha = 0.6f) else Color(0xFF3B82F6).copy(alpha = 0.6f))
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (isEmbedReq) Color(0xFF06B6D4).copy(alpha = 0.6f)
+                                            else if (isMcpReq) Color(0xFFF59E0B).copy(alpha = 0.6f)
+                                            else if (isCliReq) Color(0xFF10B981).copy(alpha = 0.6f)
+                                            else Color(0xFF3B82F6).copy(alpha = 0.6f)
+                                        )
                                     ) {
                                         Text(
-                                            text = if (isEmbedReq) "🌐 EMBED WIDGET" else if (isCliReq) "⌨️ CLI CLIENT" else "💻 WEB VISITOR",
+                                            text = if (isEmbedReq) "🌐 EMBED WIDGET"
+                                                   else if (isMcpReq) "🤖 MCP AGENT"
+                                                   else if (isCliReq) "⌨️ CLI CLIENT"
+                                                   else "💻 WEB VISITOR",
                                             fontSize = 9.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = if (isEmbedReq) Color(0xFF67E8F9) else if (isCliReq) Color(0xFF6EE7B7) else Color(0xFF93C5FD),
+                                            color = if (isEmbedReq) Color(0xFF67E8F9)
+                                                    else if (isMcpReq) Color(0xFFFCD34D)
+                                                    else if (isCliReq) Color(0xFF6EE7B7)
+                                                    else Color(0xFF93C5FD),
+                                            maxLines = 1,
+                                            softWrap = false,
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                         )
                                     }
@@ -3131,13 +3176,17 @@ fun ApprovalsTab(
                                     text = "CLIENT ID: ${request.uuid}",
                                     fontSize = 10.sp,
                                     fontFamily = FontFamily.Monospace,
-                                    color = if (isEmbedReq) Color(0xFF06B6D4) else MaterialTheme.colorScheme.primary
+                                    color = if (isEmbedReq) Color(0xFF06B6D4) else MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                             Text(
                                 text = SimpleDateFormat("HH:mm • dd MMM", Locale.getDefault()).format(Date(request.timestamp)),
                                 fontSize = 11.sp,
-                                color = Color.Gray
+                                color = Color.Gray,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
 
@@ -3441,6 +3490,30 @@ fun ChatTab(
         }
     }
 
+    fun launchCameraCapture() {
+        try {
+            val photoDir = File(context.cacheDir, "camera").apply { mkdirs() }
+            val newPhoto = File(photoDir, "IMG_${System.currentTimeMillis()}.jpg")
+            tempCameraFile = newPhoto
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", newPhoto)
+            tempCameraUri = uri
+            takePictureLauncher.launch(uri)
+        } catch (e: Exception) {
+            Log.e("GatewayUi", "Failed to launch camera", e)
+            Toast.makeText(context, "Could not open camera: ${e.localizedMessage ?: "error"}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            launchCameraCapture()
+        } else {
+            Toast.makeText(context, "Camera permission is required to take a photo", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     val pickVisualMediaLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -3541,6 +3614,7 @@ fun ChatTab(
             ) {
                 approvedRequests.forEach { client ->
                     val isMobile = client.status == "MOBILE_APPROVED" || client.clientType == "MOBILE"
+                    val isMcp = client.clientType.equals("MCP", ignoreCase = true) || client.name.contains("mcp", ignoreCase = true)
                     val isCli = client.clientType.equals("CLI", ignoreCase = true) || client.name.contains("cli", ignoreCase = true) || client.message.contains("CLI", ignoreCase = true)
                     val isEmbed = client.clientType.equals("EMBED", ignoreCase = true) || client.clientType.equals("WIDGET", ignoreCase = true) || client.message.contains("embed", ignoreCase = true)
                     val isRemote = client.serverAddress.isNotBlank() && client.serverAddress != "local"
@@ -3555,9 +3629,9 @@ fun ChatTab(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier.padding(vertical = 4.dp)
                             ) {
-                                Box(modifier = Modifier.size(6.dp).background(if (client.isOnline) Color(0xFF10B981) else Color(0xFFEF4444), CircleShape))
+                                Box(modifier = Modifier.size(6.dp).background(if (client.isOnline) Color(0xFF10B981) else Color(0xFF64748B), CircleShape))
                                 Text(
-                                    text = if (isMobile) "📱 ${client.name}" else if (isCli) "⌨️ ${client.name}" else if (isEmbed) "🌐 ${client.name}" else client.name,
+                                    text = if (isMobile) "📱 ${client.name}" else if (isMcp) "🤖 ${client.name}" else if (isCli) "⌨️ ${client.name}" else if (isEmbed) "🌐 ${client.name}" else client.name,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -3576,10 +3650,12 @@ fun ChatTab(
             selectedClient?.let { client ->
                 val clientMsgs = messages.filter { it.clientUuid == client.uuid }.sortedBy { it.timestamp }
                 val isMobile = client.status == "MOBILE_APPROVED" || client.clientType == "MOBILE"
+                val isMcp = client.clientType.equals("MCP", ignoreCase = true) || client.name.contains("mcp", ignoreCase = true)
                 val isCli = client.clientType.equals("CLI", ignoreCase = true) || client.name.contains("cli", ignoreCase = true) || client.message.contains("CLI", ignoreCase = true)
                 val isEmbed = client.clientType.equals("EMBED", ignoreCase = true) || client.clientType.equals("WIDGET", ignoreCase = true) || client.message.contains("embed", ignoreCase = true)
                 val rawAddress = client.serverAddress.trimEnd('/')
-                val matchedServer = homeServers.firstOrNull { it.url.trimEnd('/') == rawAddress }
+                val normalizedRaw = GatewayNetworkManager.normalizeServerUrl(rawAddress)
+                val matchedServer = homeServers.firstOrNull { GatewayNetworkManager.normalizeServerUrl(it.url) == normalizedRaw }
                     ?: if (rawAddress == "local" || rawAddress.isEmpty()) {
                         homeServers.firstOrNull { it.isEnabled } ?: homeServers.firstOrNull()
                     } else {
@@ -3609,7 +3685,7 @@ fun ChatTab(
                             Box(
                                 modifier = Modifier
                                     .size(8.dp)
-                                    .background(if (client.isOnline) Color(0xFF10B981) else Color(0xFFEF4444), CircleShape)
+                                    .background(if (client.isOnline) Color(0xFF10B981) else Color(0xFF64748B), CircleShape)
                             )
                             Text(
                                 text = client.name,
@@ -3627,6 +3703,7 @@ fun ChatTab(
                         ) {
                             Surface(
                                 color = if (isMobile) Color(0xFF8B5CF6).copy(alpha = 0.25f)
+                                        else if (isMcp) Color(0xFFF59E0B).copy(alpha = 0.25f)
                                         else if (isCli) Color(0xFF10B981).copy(alpha = 0.25f)
                                         else if (isEmbed) Color(0xFF06B6D4).copy(alpha = 0.25f)
                                         else Color(0xFF3B82F6).copy(alpha = 0.25f),
@@ -3634,12 +3711,14 @@ fun ChatTab(
                             ) {
                                 Text(
                                     text = if (isMobile) "📱 Mobile App"
+                                           else if (isMcp) "🤖 MCP Agent"
                                            else if (isCli) "⌨️ CLI Client"
                                            else if (isEmbed) "🌐 Embed Widget"
                                            else "💻 Web Client",
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = if (isMobile) Color(0xFFA78BFA)
+                                            else if (isMcp) Color(0xFFFCD34D)
                                             else if (isCli) Color(0xFF6EE7B7)
                                             else if (isEmbed) Color(0xFF67E8F9)
                                             else Color(0xFF93C5FD),
@@ -3687,26 +3766,16 @@ fun ChatTab(
 
                 Box(modifier = Modifier.weight(1f)) {
                     if (clientMsgs.isEmpty()) {
-                        Column(
+                        Box(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(32.dp),
-                            verticalArrangement = Arrangement.Center,
-                            horizontalAlignment = Alignment.CenterHorizontally
+                            contentAlignment = Alignment.Center
                         ) {
-                            Text("📁", fontSize = 28.sp)
                             Text(
-                                text = "Communication Terminal Active",
+                                text = "No messages yet",
                                 fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
-                            )
-                            Text(
-                                text = "Send files, write text parameters, or wait for WebRTC triggers from ${client.name}.",
-                                fontSize = 11.sp,
-                                color = Color.Gray,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(top = 4.dp)
+                                color = Color.Gray.copy(alpha = 0.7f)
                             )
                         }
                     } else {
@@ -3734,7 +3803,7 @@ fun ChatTab(
                                         horizontalAlignment = if (msg.isIncoming) Alignment.Start else Alignment.End
                                     ) {
                                         Text(
-                                            text = if (msg.isIncoming) msg.clientName else "Terminal Node (You)",
+                                            text = if (msg.isIncoming) msg.clientName else "You",
                                             fontSize = 9.sp,
                                             color = Color.Gray,
                                             modifier = Modifier.padding(bottom = 2.dp, start = 4.dp, end = 4.dp)
@@ -3773,12 +3842,10 @@ fun ChatTab(
 
                                         if (msg.filePath != null && msg.filePath != "null" && msg.filePath.isNotBlank()) {
                                             val pathStr = msg.filePath
-                                            val isImg = remember(pathStr, msg.messageText) {
-                                                val lower = pathStr.lowercase()
-                                                val txt = msg.messageText.lowercase()
+                                            val isImg = remember(pathStr) {
+                                                val lower = pathStr.lowercase().substringBefore('?')
                                                 lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".webp") || lower.endsWith(".gif") ||
-                                                txt.endsWith(".png") || txt.endsWith(".jpg") || txt.endsWith(".jpeg") || txt.endsWith(".webp") || txt.endsWith(".gif") ||
-                                                lower.startsWith("data:image/") || (lower.contains("/api/host") && (lower.contains(".png") || lower.contains(".jpg") || lower.contains(".jpeg") || lower.contains(".webp")))
+                                                lower.startsWith("data:image/")
                                             }
 
                                             if (isImg) {
@@ -3791,6 +3858,9 @@ fun ChatTab(
                                                         pathStr
                                                     }
                                                 }
+                                                val imgFileName = remember(pathStr) {
+                                                    pathStr.substringAfterLast('/').substringBefore('?')
+                                                }
 
                                                 Card(
                                                     modifier = Modifier
@@ -3802,14 +3872,14 @@ fun ChatTab(
                                                     Column {
                                                         AsyncImage(
                                                             model = imageUrl,
-                                                            contentDescription = msg.messageText,
+                                                            contentDescription = imgFileName.ifBlank { displayText },
                                                             modifier = Modifier
                                                                 .fillMaxWidth()
                                                                 .heightIn(max = 240.dp)
                                                                 .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)),
                                                             contentScale = androidx.compose.ui.layout.ContentScale.Crop
                                                         )
-                                                        if (displayText.isNotBlank() && displayText != msg.filePath && !displayText.startsWith("data:") && !displayText.startsWith("http")) {
+                                                        if (displayText.isNotBlank() && displayText != imgFileName && displayText != msg.filePath && !displayText.startsWith("data:") && !displayText.startsWith("http")) {
                                                             Text(
                                                                 text = displayText,
                                                                 fontSize = 12.sp,
@@ -3820,11 +3890,28 @@ fun ChatTab(
                                                     }
                                                 }
                                             } else {
-                                                val fileName = remember(msg.filePath, displayText) {
-                                                    if (displayText.isNotBlank() && !displayText.startsWith("data:") && !displayText.startsWith("http") && !displayText.startsWith("/")) {
-                                                        displayText
+                                                // Always use the actual sent filename from filePath (never the caption text)
+                                                val fileName = remember(pathStr) {
+                                                    val raw = pathStr.substringAfterLast('/').substringBefore('?')
+                                                    if (raw.isNotBlank() && !pathStr.startsWith("data:")) raw else "Attachment"
+                                                }
+                                                val captionText = remember(displayText, fileName, pathStr) {
+                                                    displayText.takeIf {
+                                                        it.isNotBlank() &&
+                                                            it != fileName &&
+                                                            it != pathStr &&
+                                                            !it.startsWith("data:") &&
+                                                            !it.startsWith("http") &&
+                                                            !it.startsWith("/") &&
+                                                            it != "Attachment"
+                                                    }
+                                                }
+                                                val existingLocalFile = remember(pathStr) {
+                                                    if (pathStr.startsWith("http://") || pathStr.startsWith("https://") || pathStr.startsWith("data:") || pathStr.startsWith("content://")) {
+                                                        null
                                                     } else {
-                                                        pathStr.substringAfterLast('/').substringBefore('?')
+                                                        val f = File(pathStr.removePrefix("file://"))
+                                                        if (f.exists() && f.isFile) f else null
                                                     }
                                                 }
                                                 val ext = fileName.substringAfterLast('.', "").lowercase()
@@ -3836,6 +3923,22 @@ fun ChatTab(
                                                     "txt", "md", "json", "py", "kt", "csv" -> "📝"
                                                     else -> "📎"
                                                 }
+                                                val isFetching = (downloadingMsgId == msg.serverId.ifEmpty { msg.filePath })
+                                                val subtitleText = remember(existingLocalFile, isFetching) {
+                                                    when {
+                                                        isFetching -> "Opening..."
+                                                        existingLocalFile != null -> {
+                                                            val bytes = existingLocalFile.length()
+                                                            val sizeStr = when {
+                                                                bytes >= 1024 * 1024 -> String.format(Locale.US, "%.1f MB", bytes / (1024f * 1024f))
+                                                                bytes >= 1024 -> "${bytes / 1024} KB"
+                                                                else -> "$bytes B"
+                                                            }
+                                                            "$sizeStr · Tap to open"
+                                                        }
+                                                        else -> "Tap to open"
+                                                    }
+                                                }
 
                                                 Card(
                                                     colors = CardDefaults.cardColors(
@@ -3846,7 +3949,27 @@ fun ChatTab(
                                                         if (msg.isIncoming) Color.Gray.copy(alpha = 0.25f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)
                                                     ),
                                                     shape = RoundedCornerShape(14.dp),
-                                                    modifier = Modifier.fillMaxWidth()
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(14.dp))
+                                                        .clickable(enabled = !isFetching) {
+                                                            if (viewModel == null) return@clickable
+                                                            if (existingLocalFile != null) {
+                                                                viewModel.openFile(context, existingLocalFile)
+                                                            } else {
+                                                                val key = msg.serverId.ifEmpty { msg.filePath }
+                                                                downloadingMsgId = key
+                                                                viewModel.downloadFile(msg.filePath, fileName, context, msg.clientUuid) { savedFile ->
+                                                                    downloadingMsgId = null
+                                                                    if (savedFile != null) {
+                                                                        viewModel.updateMessageFilePath(msg, savedFile.absolutePath)
+                                                                        viewModel.openFile(context, savedFile)
+                                                                    } else {
+                                                                        Toast.makeText(context, "Could not open file", Toast.LENGTH_SHORT).show()
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
                                                 ) {
                                                     Row(
                                                         modifier = Modifier.padding(12.dp),
@@ -3859,7 +3982,11 @@ fun ChatTab(
                                                             modifier = Modifier.size(42.dp)
                                                         ) {
                                                             Box(contentAlignment = Alignment.Center) {
-                                                                Text(fileIcon, fontSize = 20.sp)
+                                                                if (isFetching) {
+                                                                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
+                                                                } else {
+                                                                    Text(fileIcon, fontSize = 20.sp)
+                                                                }
                                                             }
                                                         }
                                                         Column(modifier = Modifier.weight(1f)) {
@@ -3871,42 +3998,20 @@ fun ChatTab(
                                                                 maxLines = 1,
                                                                 overflow = TextOverflow.Ellipsis
                                                             )
+                                                            if (captionText != null) {
+                                                                Text(
+                                                                    text = captionText,
+                                                                    fontSize = 11.sp,
+                                                                    color = Color(0xFFCBD5E1),
+                                                                    maxLines = 2,
+                                                                    overflow = TextOverflow.Ellipsis
+                                                                )
+                                                            }
                                                             Text(
-                                                                text = "Downloads folder",
+                                                                text = subtitleText,
                                                                 fontSize = 10.sp,
                                                                 color = Color(0xFF94A3B8)
                                                             )
-                                                        }
-                                                        val isDownloading = (downloadingMsgId == msg.serverId || (downloadingMsgId != null && downloadingMsgId == msg.filePath))
-                                                        if (isDownloading) {
-                                                            CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
-                                                        } else {
-                                                            IconButton(
-                                                                onClick = {
-                                                                    if (viewModel != null) {
-                                                                        downloadingMsgId = msg.serverId.ifEmpty { msg.filePath }
-                                                                        viewModel.downloadFile(msg.filePath, fileName, context) { savedFile ->
-                                                                            downloadingMsgId = null
-                                                                            if (savedFile != null) {
-                                                                                Toast.makeText(context, "Saved to ${savedFile.name} in Downloads", Toast.LENGTH_SHORT).show()
-                                                                                viewModel.openFile(context, savedFile)
-                                                                            } else {
-                                                                                Toast.makeText(context, "Download failed", Toast.LENGTH_SHORT).show()
-                                                                            }
-                                                                        }
-                                                                    }
-                                                                },
-                                                                modifier = Modifier
-                                                                    .size(36.dp)
-                                                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f), CircleShape)
-                                                            ) {
-                                                                Icon(
-                                                                    imageVector = Icons.Default.Download,
-                                                                    contentDescription = "Save to Downloads",
-                                                                    tint = MaterialTheme.colorScheme.primary,
-                                                                    modifier = Modifier.size(18.dp)
-                                                                )
-                                                            }
                                                         }
                                                     }
                                                 }
@@ -4073,12 +4178,15 @@ fun ChatTab(
                                     modifier = Modifier
                                         .weight(1f)
                                         .clickable {
-                                            val photoDir = File(context.cacheDir, "camera_photos").apply { mkdirs() }
-                                            val newPhoto = File(photoDir, "IMG_${System.currentTimeMillis()}.jpg")
-                                            tempCameraFile = newPhoto
-                                            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", newPhoto)
-                                            tempCameraUri = uri
-                                            takePictureLauncher.launch(uri)
+                                            val hasCam = androidx.core.content.ContextCompat.checkSelfPermission(
+                                                context,
+                                                android.Manifest.permission.CAMERA
+                                            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                                            if (hasCam) {
+                                                launchCameraCapture()
+                                            } else {
+                                                cameraPermissionLauncher.launch(android.Manifest.permission.CAMERA)
+                                            }
                                         },
                                     colors = CardDefaults.cardColors(containerColor = Color(0xFF1E293B)),
                                     shape = RoundedCornerShape(12.dp)
@@ -4811,15 +4919,71 @@ fun CallScreenOverlay(
             }
 
             is CallState.Outgoing, is CallState.Active -> {
-                Box(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    Color(0xFF0B1220),
+                                    Color(0xFF020617)
+                                )
+                            )
+                        )
+                ) {
+                    if (callState is CallState.Active && callState.isVideo) {
+                        // Clean subtle backdrop visible whenever the remote peer is not sending video
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(horizontal = 32.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Surface(
+                                modifier = Modifier.size(92.dp),
+                                shape = CircleShape,
+                                color = Color(0xFF1E293B),
+                                border = BorderStroke(
+                                    1.5.dp,
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                )
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = callState.clientName.take(1).uppercase(),
+                                        fontSize = 36.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                            Text(
+                                text = callState.clientName,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "No video stream",
+                                fontSize = 13.sp,
+                                color = Color(0xFF94A3B8)
+                            )
+                        }
+                    }
+
                     // LIVE WEBRTC CAMERA & PEER VIDEO STREAM ENGINE
-                    WebRtcCallContainer(
-                        callState = callState,
-                        networkManager = networkManager,
-                        isMicEnabled = isMicEnabled,
-                        isCamEnabled = isCamEnabled,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    if (callState is CallState.Outgoing || (callState is CallState.Active && callState.isVideo)) {
+                        WebRtcCallContainer(
+                            callState = callState,
+                            networkManager = networkManager,
+                            isMicEnabled = isMicEnabled,
+                            isCamEnabled = isCamEnabled,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
 
                     if (callState is CallState.Outgoing) {
                         Column(
@@ -5499,6 +5663,26 @@ fun WebRtcCallContainer(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var isWebViewReady by remember { mutableStateOf(false) }
     val pendingSignals = remember { mutableListOf<WebRtcSignal>() }
+    val latestCallState by rememberUpdatedState(callState)
+    val appliedAnswerKeys = remember { mutableSetOf<String>() }
+    val appliedCandidateKeys = remember { mutableSetOf<String>() }
+    var lastInitKey by remember { mutableStateOf("") }
+
+    val signalSessionKey = remember(
+        (callState as? CallState.Active)?.clientUuid,
+        (callState as? CallState.Active)?.callId,
+        (callState as? CallState.Outgoing)?.clientUuid,
+        (callState as? CallState.Outgoing)?.callId,
+        (callState as? CallState.Incoming)?.clientUuid,
+        (callState as? CallState.Incoming)?.callId
+    ) {
+        val active = callState as? CallState.Active
+        val outgoing = callState as? CallState.Outgoing
+        val incoming = callState as? CallState.Incoming
+        val uuid = active?.clientUuid ?: outgoing?.clientUuid ?: incoming?.clientUuid ?: ""
+        val cid = active?.callId ?: outgoing?.callId ?: incoming?.callId ?: ""
+        "${uuid}_$cid"
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -5530,25 +5714,40 @@ fun WebRtcCallContainer(
     }
 
     fun processSignal(wv: WebView, signal: WebRtcSignal) {
+        val callKey = signal.callId.ifEmpty { signalSessionKey }
         if ((signal.type == "webrtc_call_answer" || signal.type == "call_answered") && signal.sdp.isNotEmpty()) {
-            wv.evaluateJavascript("setRemoteAnswer(${JSONObject.quote(signal.sdp)});", null)
+            if (appliedAnswerKeys.add(callKey)) {
+                wv.evaluateJavascript("setRemoteAnswer(${JSONObject.quote(signal.sdp)});", null)
+            }
         } else if ((signal.type == "webrtc_ice_candidate" || signal.type == "ice_candidate") && signal.candidateJson.isNotEmpty()) {
-            wv.evaluateJavascript("addRemoteIceCandidate(${JSONObject.quote(signal.candidateJson)});", null)
+            val candKey = "${callKey}|${signal.candidateJson}"
+            if (appliedCandidateKeys.add(candKey)) {
+                wv.evaluateJavascript("addRemoteIceCandidate(${JSONObject.quote(signal.candidateJson)});", null)
+            }
         }
     }
 
     fun triggerInit(wv: WebView?) {
         if (wv == null || !isWebViewReady) return
-        when (callState) {
+        val current = latestCallState
+        when (current) {
             is CallState.Active -> {
-                val offerSdp = callState.sdp
-                val isVideo = callState.isVideo
-                val js = "initWebRtc($isVideo, ${if (offerSdp.isNotEmpty()) JSONObject.quote(offerSdp) else "null"});"
-                wv.evaluateJavascript(js, null)
+                val initKey = "active_${current.clientUuid}_${current.callId}_${current.isVideo}"
+                if (lastInitKey != initKey && !lastInitKey.startsWith("outgoing_${current.clientUuid}_${current.callId}_")) {
+                    lastInitKey = initKey
+                    val offerSdp = current.sdp
+                    val isVideo = current.isVideo
+                    val js = "initWebRtc($isVideo, ${if (offerSdp.isNotEmpty()) JSONObject.quote(offerSdp) else "null"});"
+                    wv.evaluateJavascript(js, null)
+                }
             }
             is CallState.Outgoing -> {
-                val js = "initWebRtc(true, null);"
-                wv.evaluateJavascript(js, null)
+                val initKey = "outgoing_${current.clientUuid}_${current.callId}_${current.isVideo}"
+                if (lastInitKey != initKey) {
+                    lastInitKey = initKey
+                    val js = "initWebRtc(${current.isVideo}, null);"
+                    wv.evaluateJavascript(js, null)
+                }
             }
             else -> {}
         }
@@ -5559,11 +5758,14 @@ fun WebRtcCallContainer(
         }
     }
 
-    LaunchedEffect(callState) {
+    LaunchedEffect(signalSessionKey) {
+        appliedAnswerKeys.clear()
+        appliedCandidateKeys.clear()
         networkManager.incomingSignal.collect { signal ->
-            val active = callState as? CallState.Active
-            val outgoing = callState as? CallState.Outgoing
-            val incoming = callState as? CallState.Incoming
+            val current = latestCallState
+            val active = current as? CallState.Active
+            val outgoing = current as? CallState.Outgoing
+            val incoming = current as? CallState.Incoming
             val currentUuid = active?.clientUuid ?: outgoing?.clientUuid ?: incoming?.clientUuid
             val currentCallId = active?.callId ?: outgoing?.callId ?: incoming?.callId ?: ""
             val matchesCallId = signal.callId.isEmpty() || currentCallId.isEmpty() || signal.callId == currentCallId
@@ -5585,6 +5787,7 @@ fun WebRtcCallContainer(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
+                setBackgroundColor(android.graphics.Color.TRANSPARENT)
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
                 settings.mediaPlaybackRequiresUserGesture = false
@@ -5592,6 +5795,12 @@ fun WebRtcCallContainer(
                 settings.allowContentAccess = true
 
                 webChromeClient = object : WebChromeClient() {
+                    private val transparentPoster: Bitmap by lazy {
+                        Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+                    }
+
+                    override fun getDefaultVideoPoster(): Bitmap = transparentPoster
+
                     override fun onPermissionRequest(request: PermissionRequest) {
                         (ctx as? android.app.Activity)?.runOnUiThread {
                             try {
@@ -5623,8 +5832,9 @@ fun WebRtcCallContainer(
 
                     @JavascriptInterface
                     fun onLocalSdpGenerated(sdp: String, isOffer: Boolean) {
-                        val active = callState as? CallState.Active
-                        val outgoing = callState as? CallState.Outgoing
+                        val current = latestCallState
+                        val active = current as? CallState.Active
+                        val outgoing = current as? CallState.Outgoing
                         val clientUuid = active?.clientUuid ?: outgoing?.clientUuid ?: ""
                         val callId = active?.callId ?: outgoing?.callId ?: ""
                         if (clientUuid.isNotEmpty()) {
@@ -5638,8 +5848,9 @@ fun WebRtcCallContainer(
 
                     @JavascriptInterface
                     fun onLocalIceCandidateGenerated(candidateJson: String) {
-                        val active = callState as? CallState.Active
-                        val outgoing = callState as? CallState.Outgoing
+                        val current = latestCallState
+                        val active = current as? CallState.Active
+                        val outgoing = current as? CallState.Outgoing
                         val clientUuid = active?.clientUuid ?: outgoing?.clientUuid ?: ""
                         val callId = active?.callId ?: outgoing?.callId ?: ""
                         if (clientUuid.isNotEmpty()) {
@@ -5669,24 +5880,27 @@ private const val WEBRTC_HTML_CONTENT = """
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <style>
   * { box-sizing: border-box; }
-  body { margin: 0; padding: 0; background-color: #030712; color: white; font-family: system-ui, -apple-system, sans-serif; height: 100vh; width: 100vw; overflow: hidden; }
-  .video-container { position: relative; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; background: #020617; }
-  #remoteVideo { width: 100%; height: 100%; object-fit: cover; background: radial-gradient(circle at center, #0f172a 0%, #020617 100%); }
-  #localVideo { position: absolute; bottom: 96px; right: 18px; width: 112px; height: 156px; object-fit: cover; border-radius: 16px; border: 2px solid #06b6d4; box-shadow: 0 10px 25px rgba(0,0,0,0.7); background: radial-gradient(circle at center, #1e293b 0%, #0f172a 100%); z-index: 10; }
+  html, body { margin: 0; padding: 0; background: transparent; color: white; font-family: system-ui, -apple-system, sans-serif; height: 100vh; width: 100vw; overflow: hidden; }
+  .video-container { position: relative; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; background: transparent; }
+  #remoteVideo { width: 100%; height: 100%; object-fit: cover; background: transparent; }
+  #localVideo { position: absolute; bottom: 112px; right: 18px; width: 108px; height: 148px; object-fit: cover; border-radius: 14px; border: 1px solid rgba(255,255,255,0.2); box-shadow: 0 8px 24px rgba(0,0,0,0.45); background: #0f172a; z-index: 10; opacity: 0; transition: opacity 0.25s ease; }
+  #localVideo.ready { opacity: 1; }
   .hidden { display: none !important; }
 </style>
 </head>
 <body>
 <div class="video-container">
-  <video id="remoteVideo" autoplay playsinline></video>
-  <video id="localVideo" autoplay playsinline muted></video>
+  <video id="remoteVideo" autoplay playsinline poster="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></video>
+  <video id="localVideo" autoplay playsinline muted poster="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></video>
 </div>
 
 <script>
   let pc = null;
   let localStream = null;
+  let localIsSynthetic = false;
   let initialized = false;
   let pendingRemoteCandidates = [];
+  let pendingRemoteAnswerSdp = null;
 
   const rtcConfig = {
     iceServers: [
@@ -5706,52 +5920,50 @@ private const val WEBRTC_HTML_CONTENT = """
     canvas.width = 640;
     canvas.height = 480;
     const ctx = canvas.getContext('2d');
-    let t = 0;
-    setInterval(() => {
-      t += 0.05;
-      const w = canvas.width;
-      const h = canvas.height;
-      const grad = ctx.createLinearGradient(0, 0, w, h);
-      grad.addColorStop(0, '#030712');
-      grad.addColorStop(1, '#0f172a');
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#090d16';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    return canvas.captureStream(1);
+  }
 
-      for (let i = 1; i <= 3; i++) {
-        const radius = (Math.sin(t + i * 1.5) * 0.2 + 0.8) * (55 + i * 30);
-        ctx.beginPath();
-        ctx.arc(w / 2, h / 2, radius, 0, Math.PI * 2);
-        ctx.strokeStyle = 'rgba(16, 185, 129, ' + (0.35 / i) + ')';
-        ctx.lineWidth = 2.5;
-        ctx.stroke();
+  let remoteVisibilityTimer = null;
+
+  function syncVideoVisibility(vid) {
+    if (!vid) return;
+    if (vid.videoWidth > 0 && vid.videoHeight > 0 && !vid.ended) {
+      vid.classList.add('ready');
+    } else if (vid.id !== 'remoteVideo') {
+      vid.classList.remove('ready');
+    }
+  }
+
+  function startRemoteVisibilityMonitor(vid) {
+    if (!vid) return;
+    if (remoteVisibilityTimer) {
+      clearInterval(remoteVisibilityTimer);
+      remoteVisibilityTimer = null;
+    }
+    remoteVisibilityTimer = setInterval(() => {
+      if (vid.id === 'remoteVideo' && vid.srcObject && vid.paused) {
+        vid.play().catch(() => {});
       }
+      syncVideoVisibility(vid);
+    }, 400);
+    if (typeof vid.requestVideoFrameCallback === 'function') {
+      try {
+        vid.requestVideoFrameCallback(() => syncVideoVisibility(vid));
+      } catch (e) {}
+    }
+  }
 
-      ctx.beginPath();
-      ctx.arc(w / 2, h / 2, 30 + Math.sin(t * 2) * 5, 0, Math.PI * 2);
-      ctx.fillStyle = '#10b981';
-      ctx.shadowColor = '#34d399';
-      ctx.shadowBlur = 15;
-      ctx.fill();
-      ctx.shadowBlur = 0;
-
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 22px system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('Phone Portal Stream', w / 2, h / 2 + 70);
-    }, 50);
-
-    const stream = canvas.captureStream(30);
-    try {
-      const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      const osc = audioCtx.createOscillator();
-      const dest = audioCtx.createMediaStreamDestination();
-      osc.frequency.value = 520;
-      osc.connect(dest);
-      osc.start();
-      const audioTrack = dest.stream.getAudioTracks()[0];
-      if (audioTrack) stream.addTrack(audioTrack);
-    } catch(e) {}
-    return stream;
+  function bindVideoElementEvents(vid) {
+    if (!vid) return;
+    const onState = () => syncVideoVisibility(vid);
+    vid.onloadedmetadata = onState;
+    vid.onloadeddata = onState;
+    vid.oncanplay = onState;
+    vid.onplaying = onState;
+    vid.onresize = onState;
+    vid.onemptied = () => { if (vid.id !== 'remoteVideo') vid.classList.remove('ready'); };
   }
 
   async function flushPendingCandidates() {
@@ -5766,12 +5978,27 @@ private const val WEBRTC_HTML_CONTENT = """
     }
   }
 
+  async function applyRemoteAnswerIfPending() {
+    if (!pc || !pendingRemoteAnswerSdp) return;
+    if (pc.signalingState !== 'have-local-offer') return;
+    const sdp = pendingRemoteAnswerSdp;
+    pendingRemoteAnswerSdp = null;
+    try {
+      await pc.setRemoteDescription(new RTCSessionDescription({ type: 'answer', sdp: sdp }));
+      await flushPendingCandidates();
+    } catch (e) {
+      console.error("Error setting remote answer SDP", e);
+    }
+  }
+
   async function initWebRtc(isVideo, remoteOfferSdp) {
     if (initialized) return;
     initialized = true;
 
     const localVid = document.getElementById('localVideo');
     const remoteVid = document.getElementById('remoteVideo');
+    bindVideoElementEvents(localVid);
+    bindVideoElementEvents(remoteVid);
 
     if (!isVideo) {
       if (localVid) localVid.classList.add('hidden');
@@ -5788,6 +6015,7 @@ private const val WEBRTC_HTML_CONTENT = """
       });
       localStream = null;
     }
+    localIsSynthetic = false;
 
     if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
       if (isVideo) {
@@ -5827,11 +6055,13 @@ private const val WEBRTC_HTML_CONTENT = """
 
     if (!localStream || localStream.getTracks().length === 0) {
       localStream = createHostSyntheticStream();
+      localIsSynthetic = true;
     }
 
-    if (localVid && isVideo) {
+    if (localVid && isVideo && !localIsSynthetic && localStream && localStream.getVideoTracks().length > 0) {
       localVid.srcObject = localStream;
-      localVid.play().catch(e => console.warn("localVid play error", e));
+      localVid.play().then(() => syncVideoVisibility(localVid)).catch(e => console.warn("localVid play error", e));
+      setTimeout(() => syncVideoVisibility(localVid), 250);
     }
 
     pc = new RTCPeerConnection(rtcConfig);
@@ -5842,15 +6072,27 @@ private const val WEBRTC_HTML_CONTENT = """
 
     pc.ontrack = (event) => {
       const rVid = document.getElementById('remoteVideo');
-      if (rVid && isVideo) {
-        if (event.streams && event.streams[0]) {
-          rVid.srcObject = event.streams[0];
-        } else if (event.track) {
-          if (!rVid.srcObject) {
-            rVid.srcObject = new MediaStream();
-          }
-          rVid.srcObject.addTrack(event.track);
+      const track = event.track;
+      if (!track || !rVid) return;
+
+      track.onunmute = () => {
+        rVid.play().catch(() => {});
+        syncVideoVisibility(rVid);
+      };
+      track.onmute = () => syncVideoVisibility(rVid);
+      track.onended = () => syncVideoVisibility(rVid);
+
+      if (isVideo) {
+        if (!rVid.srcObject) {
+          rVid.srcObject = (event.streams && event.streams[0]) ? event.streams[0] : new MediaStream([track]);
+        } else if (!rVid.srcObject.getTracks().some(t => t.id === track.id)) {
+          rVid.srcObject.addTrack(track);
         }
+        startRemoteVisibilityMonitor(rVid);
+        rVid.play().then(() => syncVideoVisibility(rVid)).catch(e => console.warn("remote video play error", e));
+      } else if (track.kind === 'audio') {
+        rVid.srcObject = (event.streams && event.streams[0]) ? event.streams[0] : new MediaStream([track]);
+        rVid.play().catch(e => console.warn("remote audio play error", e));
       }
     };
 
@@ -5874,14 +6116,15 @@ private const val WEBRTC_HTML_CONTENT = """
       if (window.AndroidWebRTCBridge) {
         window.AndroidWebRTCBridge.onLocalSdpGenerated(offer.sdp, true);
       }
+      await applyRemoteAnswerIfPending();
     }
   }
 
   function setRemoteAnswer(sdp) {
-    if (pc && sdp) {
-      pc.setRemoteDescription(new RTCSessionDescription({ type: 'answer', sdp: sdp }))
-        .then(() => flushPendingCandidates())
-        .catch(e => console.error("Error setting remote answer SDP", e));
+    if (!sdp) return;
+    pendingRemoteAnswerSdp = sdp;
+    if (pc) {
+      applyRemoteAnswerIfPending();
     }
   }
 
@@ -5917,7 +6160,9 @@ private const val WEBRTC_HTML_CONTENT = """
 
   function closeCall() {
     pendingRemoteCandidates = [];
+    pendingRemoteAnswerSdp = null;
     initialized = false;
+    localIsSynthetic = false;
     if (localStream) {
       localStream.getTracks().forEach(t => {
         try { t.enabled = false; t.stop(); } catch(e) {}
@@ -5927,11 +6172,17 @@ private const val WEBRTC_HTML_CONTENT = """
     const localVid = document.getElementById('localVideo');
     if (localVid) {
       try { localVid.pause(); } catch(e) {}
+      localVid.classList.remove('ready');
       localVid.srcObject = null;
+    }
+    if (remoteVisibilityTimer) {
+      clearInterval(remoteVisibilityTimer);
+      remoteVisibilityTimer = null;
     }
     const remoteVid = document.getElementById('remoteVideo');
     if (remoteVid) {
       try { remoteVid.pause(); } catch(e) {}
+      remoteVid.classList.remove('ready');
       remoteVid.srcObject = null;
     }
     if (pc) {

@@ -26,6 +26,16 @@ class GatewayViewModel(
     init {
         fetchInvites()
         viewModelScope.launch {
+            networkManager.syncedInvites.collect { synced ->
+                _serverInvites.value = synced
+            }
+        }
+        viewModelScope.launch {
+            networkManager.onInvitesUpdated.collect {
+                fetchInvites()
+            }
+        }
+        viewModelScope.launch {
             networkManager.onInviteClaimed.collect {
                 fetchInvites()
             }
@@ -236,9 +246,16 @@ class GatewayViewModel(
         fileUrlOrPath: String,
         fileName: String,
         context: Context,
+        clientUuid: String? = null,
         onComplete: (File?) -> Unit
     ) {
-        networkManager.downloadFileToDownloads(context, fileUrlOrPath, fileName, onComplete)
+        networkManager.downloadFileToDownloads(context, fileUrlOrPath, fileName, clientUuid, onComplete)
+    }
+
+    fun updateMessageFilePath(message: Message, localPath: String) {
+        viewModelScope.launch {
+            repository.updateMessage(message.copy(filePath = localPath))
+        }
     }
 
     fun openFile(context: Context, file: File, mimeType: String? = null) {

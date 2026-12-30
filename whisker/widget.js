@@ -14,6 +14,8 @@
 (function() {
   if (window.__WHISKER_WIDGET_LOADED__) return;
   window.__WHISKER_WIDGET_LOADED__ = true;
+  const WIDGET_VERSION = '2026-12-28-v2';
+  console.log('[Whisker Widget] Loaded version', WIDGET_VERSION);
 
   // Whisker WebCrypto Engine (X25519 + HKDF-SHA256 + AES-256-GCM)
   const WhiskerWebCrypto = (function() {
@@ -1222,15 +1224,21 @@
     saveSessions();
     renderTabs();
     showActiveChat();
+    syncActiveSession();
     connectSse();
   }
 
   function closeSession(sessId) {
     const idx = sessions.findIndex(s => s.id === sessId);
     if (idx === -1) return;
+    const wasActive = (activeSessionId === sessId);
     sessions.splice(idx, 1);
-    if (activeSessionId === sessId) {
+    if (wasActive) {
       activeSessionId = sessions[0] ? sessions[0].id : null;
+      if (sseAbortController) {
+        sseAbortController.abort();
+        sseAbortController = null;
+      }
     }
     saveSessions();
     if (sessions.length === 0) {
@@ -1238,6 +1246,9 @@
     } else {
       renderTabs();
       showActiveChat();
+      if (wasActive) {
+        connectSse();
+      }
     }
   }
 
@@ -1276,7 +1287,7 @@
     btnCall.style.opacity = '0.5';
     btnCall.style.pointerEvents = 'none';
     statusDot.className = 'whisker-status-dot';
-    statusText.textContent = 'Support';
+    statusText.textContent = '';
     statusText.style.color = '#94a3b8';
     titleEl.textContent = serverName || 'Whisker Support';
 
@@ -1567,10 +1578,20 @@
           })
         });
         const data = await res.json();
-        if (data && data.url) {
-          newMsg.filePath = data.url;
+        if (res.ok && data) {
+          if (data.messageId || data.id) {
+            newMsg.id = data.messageId || data.id;
+          }
+          if (data.url || data.filePath) {
+            newMsg.filePath = data.url || data.filePath;
+          }
+          if (data.filename || data.fileName) {
+            newMsg.fileName = data.filename || data.fileName;
+          }
           saveSessions();
-          renderMessages();
+          if (session.id === activeSessionId) {
+            renderMessages();
+          }
         }
       } catch (err) {
         console.warn('[Whisker Widget] File upload failed:', err);
@@ -1599,11 +1620,13 @@
     }
 
     const newMsg = {
-      id: 'local_' + Date.now(),
+      id: 'local_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
       sender: 'guest',
       text: textToSend,
       decryptedText: text,
       is_encrypted: isEncrypted,
+      pendingSync: true,
+      sending: true,
       timestamp: Date.now()
     };
     session.messages.push(newMsg);
@@ -1614,7 +1637,7 @@
     // Send message to Home Server if approved or if target_host_uuid is known
     if (session.client_token || session.target_host_uuid) {
       try {
-        await fetch(`${serverUrl}/api/host`, {
+        const res = await fetch(`${serverUrl}/api/host`, {
           method: 'POST',
           headers: getWidgetHeaders(session),
           body: JSON.stringify({
@@ -1628,9 +1651,22 @@
             isEncrypted: isEncrypted
           })
         });
+        if (res.ok) {
+          const data = await res.json().catch(() => ({}));
+          if (data && (data.messageId || data.id)) {
+            newMsg.id = data.messageId || data.id;
+          }
+          newMsg.pendingSync = false;
+        }
       } catch (e) {
         console.warn('[Whisker Widget] Send message error:', e);
+      } finally {
+        newMsg.sending = false;
+        saveSessions();
       }
+    } else {
+      newMsg.sending = false;
+      saveSessions();
     }
   }
 
@@ -1645,6 +1681,66 @@
     } catch (e) {
       return "[Encrypted message]";
     }
+  }
+
+  const fileBlobUrlCache = new Map();
+
+  function isDirectAssetUrl(path) {
+    if (!path || typeof path !== 'string') return false;
+    return path.startsWith('data:') || path.startsWith('blob:') || /^https?:\/\//i.test(path);
+  }
+
+  function inferMimeType(filePath, fileName) {
+    const candidate = (fileName || filePath || '').toLowerCase().split('?')[0];
+    if (candidate.endsWith('.jpg') || candidate.endsWith('.jpeg')) return 'image/jpeg';
+    if (candidate.endsWith('.png')) return 'image/png';
+    if (candidate.endsWith('.gif')) return 'image/gif';
+    if (candidate.endsWith('.webp')) return 'image/webp';
+    if (candidate.endsWith('.bmp')) return 'image/bmp';
+    if (candidate.endsWith('.svg')) return 'image/svg+xml';
+    if (candidate.endsWith('.pdf')) return 'application/pdf';
+    if (candidate.endsWith('.txt')) return 'text/plain';
+    if (candidate.endsWith('.mp4')) return 'video/mp4';
+    if (candidate.endsWith('.mp3')) return 'audio/mpeg';
+    return 'application/octet-stream';
+  }
+
+  function fetchFileBlobUrl(session, relPath, fileName = '') {
+    if (isDirectAssetUrl(relPath)) return Promise.resolve(relPath);
+    const cleanPath = String(relPath || '').replace(/^\/+/, '');
+    if (!cleanPath) return Promise.reject(new Error('Empty file path'));
+
+    const cached = fileBlobUrlCache.get(cleanPath);
+    if (cached && cached.url) return Promise.resolve(cached.url);
+    if (cached && cached.promise) return cached.promise;
+
+    const promise = fetch(`${serverUrl}/api/host`, {
+      method: 'POST',
+      headers: getWidgetHeaders(session),
+      body: JSON.stringify({
+        action: 'file_download',
+        path: cleanPath,
+        name: fileName || '',
+        uuid: session ? (session.client_uuid || '') : '',
+        token: session ? (session.client_token || '') : ''
+      })
+    }).then(async (res) => {
+      if (!res.ok) throw new Error(`File download failed: HTTP ${res.status}`);
+      const rawBlob = await res.blob();
+      const inferredType = inferMimeType(cleanPath, fileName);
+      const typedBlob = (!rawBlob.type || rawBlob.type === 'application/octet-stream') && inferredType !== 'application/octet-stream'
+        ? new Blob([rawBlob], { type: inferredType })
+        : rawBlob;
+      const blobUrl = URL.createObjectURL(typedBlob);
+      fileBlobUrlCache.set(cleanPath, { url: blobUrl, promise: null });
+      return blobUrl;
+    }).catch((err) => {
+      fileBlobUrlCache.delete(cleanPath);
+      throw err;
+    });
+
+    fileBlobUrlCache.set(cleanPath, { url: null, promise });
+    return promise;
   }
 
   function renderMessages() {
@@ -1665,15 +1761,17 @@
 
       let contentHtml = '';
       if (fileUrl) {
-        const fullUrl = fileUrl.startsWith('http') || fileUrl.startsWith('data:') ? fileUrl : `${serverUrl}${fileUrl}`;
-        const fileName = escapeHtml(m.fileName || displayText || 'Attachment');
+        const isDirect = isDirectAssetUrl(fileUrl);
+        const cleanPath = isDirect ? fileUrl : String(fileUrl).replace(/^\/+/, '');
+        const cachedEntry = isDirect ? { url: fileUrl } : fileBlobUrlCache.get(cleanPath);
+        const initialSrc = cachedEntry && cachedEntry.url ? cachedEntry.url : '';
+        const rawFileName = m.fileName || displayText || 'Attachment';
+        const fileName = escapeHtml(rawFileName);
         if (isImage) {
           contentHtml = `
             <div>
-              <a href="${fullUrl}" target="_blank" rel="noopener">
-                <img src="${fullUrl}" alt="${fileName}" style="max-width: 100%; max-height: 180px; border-radius: 8px; display: block; margin-bottom: 4px; border: 1px solid rgba(255,255,255,0.1); object-fit: contain; background: #000;" />
-              </a>
-              ${displayText && displayText !== fileName ? `<div style="font-size:12px;margin-top:2px;">${escapeHtml(displayText)}</div>` : ''}
+              <img ${initialSrc ? `src="${initialSrc}"` : ''} data-file-path="${escapeHtml(cleanPath)}" data-file-name="${fileName}" alt="${fileName}" style="max-width: 100%; min-height: 56px; min-width: 84px; max-height: 180px; border-radius: 8px; display: block; margin-bottom: 4px; border: 1px solid rgba(255,255,255,0.1); object-fit: contain; background: #000; cursor: pointer;" />
+              ${displayText && displayText !== rawFileName ? `<div style="font-size:12px;margin-top:2px;">${escapeHtml(displayText)}</div>` : ''}
             </div>
           `;
         } else {
@@ -1682,7 +1780,7 @@
               <span style="font-size:20px;">📎</span>
               <div style="overflow:hidden;flex:1;">
                 <div style="font-weight:600;font-size:12px;text-overflow:ellipsis;overflow:hidden;white-space:nowrap;">${fileName}</div>
-                <a href="${fullUrl}" download="${fileName}" target="_blank" style="font-size:11px;color:#38bdf8;text-decoration:underline;">Download File</a>
+                <a href="#" class="whisker-download-link" data-file-path="${escapeHtml(cleanPath)}" data-file-name="${fileName}" style="font-size:11px;color:#38bdf8;text-decoration:underline;">Download File</a>
               </div>
             </div>
           `;
@@ -1695,6 +1793,46 @@
         ${contentHtml}
         <div class="whisker-msg-time">${timeStr}</div>
       `;
+
+      const imgEl = div.querySelector('img[data-file-path]');
+      if (imgEl) {
+        const fPath = imgEl.getAttribute('data-file-path');
+        const fName = imgEl.getAttribute('data-file-name') || '';
+        imgEl.addEventListener('click', () => {
+          fetchFileBlobUrl(session, fPath, fName)
+            .then((blobUrl) => window.open(blobUrl, '_blank', 'noopener'))
+            .catch((err) => console.warn('[Whisker Widget] Preview failed:', err));
+        });
+        if (!isDirectAssetUrl(fPath) && !imgEl.getAttribute('src')) {
+          fetchFileBlobUrl(session, fPath, fName)
+            .then((blobUrl) => { imgEl.src = blobUrl; })
+            .catch((err) => {
+              console.warn('[Whisker Widget] Image load failed:', fPath, err);
+              imgEl.alt = fName || 'Image unavailable';
+            });
+        }
+      }
+
+      const dlLink = div.querySelector('.whisker-download-link');
+      if (dlLink) {
+        dlLink.addEventListener('click', (e) => {
+          e.preventDefault();
+          const fPath = dlLink.getAttribute('data-file-path');
+          const fName = dlLink.getAttribute('data-file-name') || 'file';
+          fetchFileBlobUrl(session, fPath, fName)
+            .then((blobUrl) => {
+              const a = document.createElement('a');
+              a.href = blobUrl;
+              a.download = fName;
+              a.target = '_blank';
+              document.body.appendChild(a);
+              a.click();
+              document.body.removeChild(a);
+            })
+            .catch((err) => console.warn('[Whisker Widget] Download failed:', err));
+        });
+      }
+
       messagesContainer.appendChild(div);
 
       if ((m.is_encrypted || m.isEncrypted) && !m.decryptedText) {
@@ -1719,7 +1857,7 @@
       btnCall.style.pointerEvents = 'auto';
     } else {
       statusDot.className = 'whisker-status-dot';
-      statusText.textContent = 'Support';
+      statusText.textContent = '';
       statusText.style.color = '#94a3b8';
       btnCall.style.opacity = '0.5';
       btnCall.style.pointerEvents = 'none';
@@ -1782,14 +1920,23 @@
         if (Array.isArray(srvMsgs) && srvMsgs.length > 0) {
           let updated = false;
           srvMsgs.forEach(sm => {
-            const exists = session.messages.some(m => (m.id && m.id === sm.id) || (m.text === sm.text && Math.abs(m.timestamp - (sm.created_at || sm.timestamp)) < 5000));
+            const smSender = sm.sender === 'phone' || sm.sender === 'host' ? 'host' : 'guest';
+            const smTs = sm.created_at || sm.timestamp || Date.now();
+            const smFile = sm.file_path || sm.filePath || null;
+            const smText = sm.text || '';
+            const exists = session.messages.some(m =>
+              (m.id && sm.id && m.id === sm.id) ||
+              (m.sender === smSender && (m.text || '') === smText && (m.filePath || null) === smFile && Math.abs((m.timestamp || 0) - smTs) < 10000)
+            );
             if (!exists) {
               session.messages.push({
                 id: sm.id,
-                sender: sm.sender === 'phone' || sm.sender === 'host' ? 'host' : 'guest',
-                text: sm.text || '',
+                sender: smSender,
+                text: smText,
+                filePath: smFile,
+                fileName: sm.filename || sm.fileName || (smFile && !String(smFile).startsWith('data:') ? String(smFile).split('/').pop() : undefined),
                 is_encrypted: !!sm.is_encrypted,
-                timestamp: sm.created_at || sm.timestamp || Date.now()
+                timestamp: smTs
               });
               updated = true;
             }
@@ -1817,14 +1964,16 @@
       sseAbortController.abort();
       sseAbortController = null;
     }
-    sseAbortController = new AbortController();
+    const myController = new AbortController();
+    sseAbortController = myController;
+    const mySessionId = session.id;
 
     try {
       const res = await fetch(`${serverUrl}/api/host`, {
         method: 'POST',
         headers: getWidgetHeaders(session, { 'Accept': 'text/event-stream' }),
         body: JSON.stringify({ action: 'events', uuid: session.client_uuid, token: session.client_token || '' }),
-        signal: sseAbortController.signal
+        signal: myController.signal
       });
       if (!res.ok) {
         if (!pollInterval) { pollInterval = setInterval(pollSessionAndEvents, 8000); }
@@ -1836,6 +1985,9 @@
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
+        if (sseAbortController !== myController || !sessions.some(s => s.id === mySessionId)) {
+          break;
+        }
         buffer += decoder.decode(value, { stream: true });
         const blocks = buffer.split('\n\n');
         buffer = blocks.pop();
@@ -1846,7 +1998,10 @@
             if (jsonStr && jsonStr !== ': keep-alive') {
               try {
                 const payload = JSON.parse(jsonStr);
-                handleIncomingEvent(payload, session);
+                const liveSession = sessions.find(s => s.id === mySessionId);
+                if (liveSession) {
+                  handleIncomingEvent(payload, liveSession);
+                }
               } catch (e) {}
             }
           }
@@ -1856,6 +2011,15 @@
       if (err.name !== 'AbortError' && !pollInterval) {
         pollInterval = setInterval(pollSessionAndEvents, 8000);
       }
+    }
+  }
+
+  function ensurePresencePolling() {
+    if (!pollInterval) {
+      pollInterval = setInterval(() => {
+        if (document.hidden || sessions.length === 0) return;
+        pollSessionAndEvents();
+      }, 5000);
     }
   }
 
@@ -1872,11 +2036,15 @@
           if (data.status === 'APPROVED' && data.token && sess.client_status !== 'APPROVED') {
             handleApproval(data.token, sess);
           }
+          const nextOnline = (sess.client_status === 'APPROVED') && !!data.host_online;
+          if (sess.is_host_online !== nextOnline) {
+            sess.is_host_online = nextOnline;
+            saveSessions();
+          }
+          if (sess.id === activeSessionId) {
+            setOnlineStatus(nextOnline);
+          }
           if (sess.client_status === 'APPROVED') {
-            sess.is_host_online = !!data.host_online;
-            if (sess.id === activeSessionId) {
-              setOnlineStatus(!!data.host_online);
-            }
             syncMessagesFromServer(sess);
           }
         }
@@ -1886,6 +2054,17 @@
 
   function handleIncomingEvent(data, session) {
     const eventType = data.event || data.type || '';
+
+    // 0. Live host presence update
+    if (eventType === 'presence' || eventType === 'host_offline' || eventType === 'host_online') {
+      const online = (eventType === 'host_offline') ? false : !!data.host_online;
+      session.is_host_online = (session.client_status === 'APPROVED') && online;
+      saveSessions();
+      if (session.id === activeSessionId) {
+        setOnlineStatus(session.is_host_online);
+      }
+      return;
+    }
 
     // 1. Host approved registration
     if (eventType === 'approved' || data.status === 'APPROVED' || data.type === 'registration_response') {
@@ -1899,15 +2078,23 @@
     // 2. Incoming chat message
     if (eventType === 'message' || eventType === 'chat_message') {
       const text = data.text || '';
-      if (text) {
+      const filePath = data.filePath || data.file || null;
+      if (text || filePath) {
+        const msgId = data.messageId || data.id || data.eventId || ('msg_' + Date.now());
+        const fileName = data.filename || data.fileName || (filePath && !String(filePath).startsWith('data:') ? String(filePath).split('/').pop() : undefined);
         const msg = {
-          id: data.messageId || data.eventId || 'msg_' + Date.now(),
+          id: msgId,
           sender: 'host',
           text: text,
-          is_encrypted: !!data.is_encrypted,
+          filePath: filePath,
+          fileName: fileName,
+          is_encrypted: !!(data.is_encrypted || data.isEncrypted),
           timestamp: data.timestamp || Date.now()
         };
-        const exists = session.messages.some(m => m.id === msg.id || (m.text === text && Math.abs(m.timestamp - msg.timestamp) < 5000));
+        const exists = session.messages.some(m =>
+          (m.id && msg.id && m.id === msg.id) ||
+          (m.sender === 'host' && (m.text || '') === text && (m.filePath || null) === filePath && Math.abs((m.timestamp || 0) - msg.timestamp) < 10000)
+        );
         if (!exists) {
           session.messages.push(msg);
           saveSessions();
@@ -1944,6 +2131,7 @@
   }
 
   function handleApproval(token, session) {
+    const wasAlreadyApproved = (session.client_status === 'APPROVED' && session.client_token === token);
     session.client_token = token;
     session.client_status = 'APPROVED';
     session.is_host_online = true;
@@ -1953,11 +2141,17 @@
       setOnlineStatus(true);
     }
 
-    // Flush pending local messages
+    if (wasAlreadyApproved) {
+      syncMessagesFromServer(session);
+      return;
+    }
+
+    // Flush only truly unsent local messages (never re-send in-flight or already-accepted pre-approval messages)
     session.messages.forEach(async (m) => {
-      if (m.sender === 'guest' && m.id && m.id.startsWith('local_')) {
+      if (m.sender === 'guest' && m.pendingSync === true && !m.sending) {
+        m.sending = true;
         try {
-          await fetch(`${serverUrl}/api/host`, {
+          const res = await fetch(`${serverUrl}/api/host`, {
             method: 'POST',
             headers: getWidgetHeaders(session),
             body: JSON.stringify({
@@ -1971,7 +2165,18 @@
               isEncrypted: !!(m.is_encrypted || m.isEncrypted)
             })
           });
-        } catch (e) {}
+          if (res.ok) {
+            const data = await res.json().catch(() => ({}));
+            if (data && (data.messageId || data.id)) {
+              m.id = data.messageId || data.id;
+            }
+            m.pendingSync = false;
+          }
+        } catch (e) {
+        } finally {
+          m.sending = false;
+          saveSessions();
+        }
       }
     });
 
@@ -2344,9 +2549,10 @@
     }
   }
 
-  // Initial Sync
+  // Initial Sync & live presence polling across all session tabs
+  ensurePresencePolling();
   if (sessions.length > 0) {
-    syncActiveSession();
+    pollSessionAndEvents();
     connectSse();
   }
 })();

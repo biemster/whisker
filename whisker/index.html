@@ -1023,6 +1023,15 @@
             document.getElementById('connectivityModal').classList.add('hidden');
         }
 
+        function escapeHtml(value) {
+            return String(value ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
         function updateDirectCallsUi(hosts) {
             const container = document.getElementById('directCallContainer');
             if (!container) return;
@@ -1528,7 +1537,6 @@
 
             showView('provisionedView');
             document.getElementById('approvedName').innerText = clientName + " (Direct Call to " + (targetHostName || "Host") + ")";
-            startClientSse();
             toggleCall(isVideo, true, reason, targetHostUuid);
         }
 
@@ -1547,6 +1555,80 @@
             }
         }
 
+        const fileBlobUrlCache = new Map();
+
+        function isDirectAssetUrl(path) {
+            if (!path || typeof path !== 'string') return false;
+            return path.startsWith('data:') || path.startsWith('blob:') || /^https?:\/\//i.test(path);
+        }
+
+        function inferMimeType(filePath, fileName) {
+            const candidate = (fileName || filePath || '').toLowerCase().split('?')[0];
+            if (candidate.endsWith('.jpg') || candidate.endsWith('.jpeg')) return 'image/jpeg';
+            if (candidate.endsWith('.png')) return 'image/png';
+            if (candidate.endsWith('.gif')) return 'image/gif';
+            if (candidate.endsWith('.webp')) return 'image/webp';
+            if (candidate.endsWith('.bmp')) return 'image/bmp';
+            if (candidate.endsWith('.svg')) return 'image/svg+xml';
+            if (candidate.endsWith('.pdf')) return 'application/pdf';
+            if (candidate.endsWith('.txt')) return 'text/plain';
+            if (candidate.endsWith('.mp4')) return 'video/mp4';
+            if (candidate.endsWith('.mp3')) return 'audio/mpeg';
+            return 'application/octet-stream';
+        }
+
+        function fetchFileBlobUrl(relPath, fileName = '') {
+            if (isDirectAssetUrl(relPath)) return Promise.resolve(relPath);
+            const cleanPath = String(relPath || '').replace(/^\/+/, '');
+            if (!cleanPath) return Promise.reject(new Error('Empty file path'));
+
+            const cached = fileBlobUrlCache.get(cleanPath);
+            if (cached && cached.url) return Promise.resolve(cached.url);
+            if (cached && cached.promise) return cached.promise;
+
+            const headers = { 'Content-Type': 'application/json' };
+            if (clientToken) {
+                headers['Authorization'] = 'Bearer ' + clientToken;
+            }
+            const promise = fetch(HOME_SERVER_URL + '/api/host', {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({
+                    action: 'file_download',
+                    path: cleanPath,
+                    name: fileName || '',
+                    uuid: clientUuid || '',
+                    token: clientToken || ''
+                })
+            }).then(async (res) => {
+                if (!res.ok) throw new Error('File download failed: HTTP ' + res.status);
+                const rawBlob = await res.blob();
+                const inferredType = inferMimeType(cleanPath, fileName);
+                const typedBlob = (!rawBlob.type || rawBlob.type === 'application/octet-stream') && inferredType !== 'application/octet-stream'
+                    ? new Blob([rawBlob], { type: inferredType })
+                    : rawBlob;
+                const blobUrl = URL.createObjectURL(typedBlob);
+                fileBlobUrlCache.set(cleanPath, { url: blobUrl, promise: null });
+                return blobUrl;
+            }).catch((err) => {
+                fileBlobUrlCache.delete(cleanPath);
+                throw err;
+            });
+
+            fileBlobUrlCache.set(cleanPath, { url: null, promise });
+            return promise;
+        }
+
+        function openAttachmentPreview(relPath, fileName = '') {
+            if (isDirectAssetUrl(relPath)) {
+                window.open(relPath, '_blank');
+                return;
+            }
+            fetchFileBlobUrl(relPath, fileName)
+                .then((blobUrl) => window.open(blobUrl, '_blank'))
+                .catch((err) => console.error('Failed to open attachment:', err));
+        }
+
         function renderChat() {
             const chatBox = document.getElementById('chatBox');
             if (!chatBox) return;
@@ -1562,32 +1644,67 @@
                 
                 let textBody = '';
                 const rawText = msg.decryptedText || msg.text || '';
+                const safeText = escapeHtml(rawText);
 
                 if (msg.filePath) {
-                    const resolvedPath = (msg.filePath.startsWith('/') ? (HOME_SERVER_URL + msg.filePath) : msg.filePath);
-                    const isImg = msg.filePath.startsWith("data:image/") || msg.filePath.match(/\.(png|jpg|jpeg|webp|gif)/i) || (rawText && rawText.match(/\.(png|jpg|jpeg|webp|gif)/i));
+                    const isDirect = isDirectAssetUrl(msg.filePath);
+                    const cleanPath = isDirect ? msg.filePath : String(msg.filePath).replace(/^\/+/, '');
+                    const cachedEntry = isDirect ? { url: msg.filePath } : fileBlobUrlCache.get(cleanPath);
+                    const initialSrc = cachedEntry && cachedEntry.url ? cachedEntry.url : '';
+                    const isImg = msg.filePath.startsWith("data:image/") || msg.filePath.match(/\.(png|jpg|jpeg|webp|gif|bmp)/i) || (rawText && rawText.match(/\.(png|jpg|jpeg|webp|gif|bmp)/i));
+                    const captionHtml = (rawText && rawText !== msg.filePath && !rawText.startsWith('data:'))
+                        ? '<p class="text-xs text-cyan-200 mt-1 px-1">' + safeText + '</p>'
+                        : '';
                     if (isImg) {
                         textBody = '<div class="rounded-xl overflow-hidden border border-cyan-800 bg-cyan-950 p-1.5">' +
-                                       '<img src="' + resolvedPath + '" alt="' + (rawText || 'Image') + '" class="max-h-48 rounded-lg cursor-pointer hover:opacity-90 transition object-cover" onclick="window.open(\'' + resolvedPath + '\', \'_blank\')" />' +
-                                       (rawText && rawText !== msg.filePath && !rawText.startsWith('data:') ? '<p class="text-xs text-cyan-200 mt-1 px-1">' + rawText + '</p>' : '') +
+                                       '<img ' + (initialSrc ? 'src="' + initialSrc + '" ' : '') +
+                                       'data-file-path="' + escapeHtml(cleanPath) + '" data-file-name="' + safeText + '" ' +
+                                       'alt="' + (safeText || 'Image') + '" ' +
+                                       'class="max-h-48 min-h-[64px] min-w-[96px] rounded-lg cursor-pointer hover:opacity-90 transition object-cover bg-gray-900/60" />' +
+                                       captionHtml +
                                    '</div>';
                     } else {
                         textBody = '<div class="bg-cyan-950 border border-cyan-800 p-2.5 rounded-xl flex items-center space-x-2 text-cyan-300">' +
                                        '<span class="text-lg">📎</span>' +
                                        '<div>' +
-                                           '<p class="font-bold underline cursor-pointer hover:text-white" onclick="downloadAttachment(' + JSON.stringify(rawText) + ', ' + JSON.stringify(resolvedPath) + ')">' + rawText + '</p>' +
+                                           '<p class="font-bold underline cursor-pointer hover:text-white attachment-link" data-file-path="' + escapeHtml(cleanPath) + '" data-file-name="' + (safeText || 'file') + '">' + (safeText || 'Attachment') + '</p>' +
                                        '</div>' +
                                    '</div>';
                     }
                 } else {
                     textBody = '<div class="p-2.5 rounded-xl ' + (msg.isIncoming ? 'bg-gray-900 text-gray-200 border border-gray-800' : 'bg-cyan-500 text-black font-medium') + '">' +
-                                   rawText +
+                                   safeText +
                                '</div>';
                 }
 
                 messageDiv.innerHTML = 
-                    '<span class="text-[9px] text-gray-500 mb-0.5 px-1 ' + (msg.isIncoming ? 'text-left' : 'text-right') + '">' + (msg.isIncoming ? (hostName || 'Phone') : 'You') + ' • ' + timeStr + '</span>' +
+                    '<span class="text-[9px] text-gray-500 mb-0.5 px-1 ' + (msg.isIncoming ? 'text-left' : 'text-right') + '">' + escapeHtml(msg.isIncoming ? (hostName || 'Phone') : 'You') + ' • ' + timeStr + '</span>' +
                     textBody;
+
+                const imgEl = messageDiv.querySelector('img[data-file-path]');
+                if (imgEl) {
+                    const fPath = imgEl.getAttribute('data-file-path');
+                    const fName = imgEl.getAttribute('data-file-name') || '';
+                    imgEl.addEventListener('click', () => openAttachmentPreview(fPath, fName));
+                    if (!isDirectAssetUrl(fPath) && !imgEl.getAttribute('src')) {
+                        fetchFileBlobUrl(fPath, fName)
+                            .then((blobUrl) => {
+                                imgEl.src = blobUrl;
+                            })
+                            .catch((err) => {
+                                console.error('Failed to load image attachment:', fPath, err);
+                                imgEl.alt = fName || 'Image unavailable';
+                            });
+                    }
+                }
+
+                const linkEl = messageDiv.querySelector('.attachment-link');
+                if (linkEl) {
+                    const fPath = linkEl.getAttribute('data-file-path');
+                    const fName = linkEl.getAttribute('data-file-name') || 'file';
+                    linkEl.addEventListener('click', () => downloadAttachment(fName, fPath));
+                }
+
                 chatBox.appendChild(messageDiv);
 
                 if ((msg.isEncrypted || msg.is_encrypted) && !msg.decryptedText) {
@@ -1600,14 +1717,25 @@
         }
 
         function downloadAttachment(name, path) {
-            const resolvedPath = path.startsWith('/') ? (HOME_SERVER_URL + path) : path;
-            const link = document.createElement('a');
-            link.href = resolvedPath;
-            link.download = name || 'file';
-            link.target = '_blank';
-            document.body.appendChild(link);
-            link.click();
-            document.body.removeChild(link);
+            const triggerDownload = (href) => {
+                const link = document.createElement('a');
+                link.href = href;
+                link.download = name || 'file';
+                link.target = '_blank';
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+            };
+            if (isDirectAssetUrl(path)) {
+                triggerDownload(path);
+                return;
+            }
+            fetchFileBlobUrl(path, name)
+                .then((blobUrl) => triggerDownload(blobUrl))
+                .catch((err) => {
+                    console.error('Attachment download failed:', err);
+                    alert('Could not download attachment.');
+                });
         }
 
         async function submitMessage() {
@@ -2007,6 +2135,9 @@
                 if (resData && resData.call_id) {
                     currentCallId = resData.call_id;
                 }
+                if (isDirectCall) {
+                    startClientSse();
+                }
                 console.log("Call handshaking (Call ID: " + currentCallId + ").");
             }).catch(e => {
                 console.error("Dial signal failure", e);
@@ -2390,6 +2521,10 @@
             isDirectCallMode = false;
 
             if (wasDirect) {
+                if (sseAbortController) {
+                    sseAbortController.abort();
+                    sseAbortController = null;
+                }
                 if (sseConnection) {
                     sseConnection.close();
                     sseConnection = null;

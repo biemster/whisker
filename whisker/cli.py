@@ -642,11 +642,14 @@ def do_call(contact=None, username=None, server_name=None, video_source=None, au
                                     sdp = inner_payload.get('sdp') or raw_data.get('sdp')
                                     if sdp and session.is_active and loop.is_running():
                                         asyncio.run_coroutine_threadsafe(session.handle_remote_answer(sdp), loop)
-                                elif is_candidate and session.is_active:
+                                elif is_candidate and not session._stop_event.is_set():
                                     cand = inner_payload.get('candidate') or raw_data.get('candidate')
                                     if cand:
                                         session.submit_ice_candidate(cand)
                                 elif is_hangup:
+                                    # Ignore stale/unmatched hangup events arriving before our outgoing offer is sent
+                                    if not getattr(session, "_offer_sent", False) and not event_call_id:
+                                        continue
                                     if session.is_active:
                                         print(f"\n📴 [{host_name} Call] Remote party ended or declined the call.")
                                         session.hangup(notify_server=False)
@@ -662,12 +665,15 @@ def do_call(contact=None, username=None, server_name=None, video_source=None, au
     sse_thread.start()
 
     def status_poller_worker():
-        s_payload = json.dumps({'action': 'call_status', 'call_id': session.call_id, 'uuid': uuid}).encode('utf-8')
         s_url = f"{server_url}/api/host"
         while not stop_event.is_set():
             time.sleep(1.0)
             if stop_event.is_set() or not session.is_active:
                 break
+            # Do not treat IDLE as hung up while start_outgoing_call() is still opening devices / creating the offer
+            if not getattr(session, "_offer_sent", False):
+                continue
+            s_payload = json.dumps({'action': 'call_status', 'call_id': session.call_id, 'uuid': uuid}).encode('utf-8')
             try:
                 s_req = urllib.request.Request(
                     s_url,
@@ -678,7 +684,8 @@ def do_call(contact=None, username=None, server_name=None, video_source=None, au
                     st_data = json.loads(s_resp.read().decode('utf-8'))
                     st = (st_data.get('status') or '').upper()
                     is_act = st_data.get('active', False)
-                    if st in ['ENDED', 'DECLINED', 'REJECTED', 'CANCELLED'] or (st == 'IDLE' and not is_act):
+                    offer_age = time.monotonic() - getattr(session, "_offer_sent_at", 0.0)
+                    if st in ['ENDED', 'DECLINED', 'REJECTED', 'CANCELLED'] or (st == 'IDLE' and not is_act and offer_age > 3.0):
                         if session.is_active:
                             print(f"\n📴 [{host_name} Call] Remote party ended or declined the call.")
                             session.hangup(notify_server=False)
@@ -713,12 +720,20 @@ def do_call(contact=None, username=None, server_name=None, video_source=None, au
         stop_event.set()
         session.hangup(notify_server=True)
         try:
-            if not session._cleanup_done and not loop.is_closed():
+            if not session._cleanup_started and not session._cleanup_done and not loop.is_closed():
                 loop.run_until_complete(session.async_cleanup())
-            if not loop.is_closed():
-                loop.close()
-        except Exception:
+        except (KeyboardInterrupt, RecursionError, Exception):
             pass
+        for tr in list(getattr(session, "_local_tracks", [])):
+            try:
+                tr.stop()
+            except Exception:
+                pass
+        if not loop.is_closed():
+            try:
+                loop.close()
+            except Exception:
+                pass
 
 
 def _listen_stream_worker(target, label, video_source=None, audio_source=None, save_streams=False, storage_dir=None):
@@ -735,6 +750,7 @@ def _listen_stream_worker(target, label, video_source=None, audio_source=None, s
     call_loop = None
     call_thread = None
     processed_event_keys = set()
+    ended_call_ids = set()
 
     try:
         while True:
@@ -861,17 +877,42 @@ def _listen_stream_worker(target, label, video_source=None, audio_source=None, s
                                     print(f"\n[{label} Call] Host rejected the call.")
                                 elif is_incoming_call:
                                     caller_name = inner_payload.get('name') or raw_data.get('name') or host_name
-                                    caller_uuid = inner_payload.get('host_uuid') or raw_data.get('host_uuid') or target.get('host_uuid') or ''
+                                    caller_uuid = (
+                                        inner_payload.get('host_uuid')
+                                        or raw_data.get('host_uuid')
+                                        or inner_payload.get('uuid')
+                                        or inner_payload.get('clientUuid')
+                                        or raw_data.get('uuid')
+                                        or raw_data.get('clientUuid')
+                                        or target.get('host_uuid')
+                                        or ''
+                                    )
                                     is_video = inner_payload.get('video') is not False and raw_data.get('video') is not False
                                     incoming_call_id = inner_payload.get('call_id') or inner_payload.get('callId') or raw_data.get('call_id') or raw_data.get('callId')
+
+                                    if incoming_call_id and str(incoming_call_id).strip() in ended_call_ids:
+                                        continue
+
+                                    # Ignore stale replayed offers (>15s old) from earlier sessions
+                                    offer_ts_ms = inner_payload.get('timestamp') or raw_data.get('timestamp')
+                                    if not offer_ts_ms and incoming_call_id:
+                                        m_ts = re.match(r'^call_(\d{13})(?:_|$)', str(incoming_call_id).strip())
+                                        if m_ts:
+                                            offer_ts_ms = int(m_ts.group(1))
+                                    if offer_ts_ms and (time.time() * 1000.0 - float(offer_ts_ms)) > 15000.0:
+                                        print(f"\n[{label} Call] Ignoring stale incoming call offer (ID: {incoming_call_id or 'unknown'}).")
+                                        continue
 
                                     if WhiskerWebRTCSession is None:
                                         print(f"\n📞 [{caller_name} Call] Incoming Call received. (Install aiortc, pillow, and av to enable real-time WebRTC media).")
                                         continue
 
+                                    if active_call_session and active_call_session.is_active and incoming_call_id and str(active_call_session.call_id).strip() == str(incoming_call_id).strip():
+                                        continue
+
                                     print(f"\n📞 [{caller_name} Call] Incoming Audio+Video Call (ID: {incoming_call_id or 'new'})! Auto-accepting & opening live media...")
 
-                                    if active_call_session and active_call_session.is_active:
+                                    if active_call_session and not active_call_session._stop_event.is_set():
                                         active_call_session.hangup()
                                         if call_thread and call_thread.is_alive():
                                             call_thread.join(timeout=2.0)
@@ -907,8 +948,8 @@ def _listen_stream_worker(target, label, video_source=None, audio_source=None, s
                                                     call_id=cid
                                                 )
                                             )
-                                        except Exception:
-                                            pass
+                                        except Exception as call_err:
+                                            print(f"\n⚠️ [{cname} Call Error] Failed to answer incoming call: {call_err}")
                                         finally:
                                             try:
                                                 if not loop_inst.is_closed():
@@ -927,12 +968,16 @@ def _listen_stream_worker(target, label, video_source=None, audio_source=None, s
                                     event_cid = inner_payload.get('call_id') or inner_payload.get('callId') or raw_data.get('call_id') or raw_data.get('callId')
                                     if event_cid and active_call_session and active_call_session.call_id and str(event_cid).strip() != str(active_call_session.call_id).strip():
                                         pass
-                                    elif active_call_session and active_call_session.is_active:
+                                    elif active_call_session and not active_call_session._stop_event.is_set():
                                         cand = inner_payload.get('candidate') or raw_data.get('candidate')
                                         if cand:
                                             active_call_session.submit_ice_candidate(cand)
                                 elif is_hangup:
                                     event_cid = inner_payload.get('call_id') or inner_payload.get('callId') or raw_data.get('call_id') or raw_data.get('callId')
+                                    if event_cid:
+                                        ended_call_ids.add(str(event_cid).strip())
+                                        if len(ended_call_ids) > 500:
+                                            ended_call_ids.clear()
                                     if event_cid and active_call_session and active_call_session.call_id and str(event_cid).strip() != str(active_call_session.call_id).strip():
                                         pass
                                     else:
@@ -940,6 +985,8 @@ def _listen_stream_worker(target, label, video_source=None, audio_source=None, s
                                         if active_call_session and active_call_session.is_active:
                                             active_call_session.hangup(notify_server=False)
                                         active_call_session = None
+                                elif event_type in ['webrtc_call_answer', 'call_answered'] or raw_data.get('type') in ['webrtc_call_answer', 'call_answered']:
+                                    pass
                                 else:
                                     print(f"\n[{label} Event] {raw_data}")
                             except json.JSONDecodeError:

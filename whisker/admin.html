@@ -12,7 +12,7 @@
       font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     }
     .glow-cyan {
-      box-shadow: 0 0 25px rgba(6, 182, 212, 0.25);
+      box-shadow: 0 0 28px rgba(6, 182, 212, 0.22);
     }
     .badge-admin {
       background: linear-gradient(135deg, #f59e0b, #d97706);
@@ -20,64 +20,93 @@
     }
     .badge-companion {
       background: #334155;
-      color: #94a3b8;
+      color: #cbd5e1;
     }
     .tab-active {
       border-bottom: 2px solid #38bdf8;
       color: #38bdf8;
       font-weight: 600;
     }
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
   </style>
 </head>
 <body class="min-h-screen flex flex-col antialiased">
 
   <!-- Header -->
-  <header class="border-b border-gray-800 bg-gray-900/80 backdrop-blur sticky top-0 z-40">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
-      <div class="flex items-center space-x-3">
-        <span class="text-2xl">🐱</span>
-        <div>
+  <header class="border-b border-gray-800 bg-gray-900/85 backdrop-blur sticky top-0 z-40">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
+      <div class="flex items-center space-x-3 min-w-0">
+        <div class="w-9 h-9 rounded-xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center text-xl shrink-0">🐱</div>
+        <div class="flex items-center flex-wrap gap-2 min-w-0">
           <span class="font-bold text-lg text-white tracking-tight">Whisker</span>
-          <span class="text-xs px-2 py-0.5 rounded bg-cyan-950 text-cyan-400 border border-cyan-800/50 font-mono ml-2">ADMIN CONSOLE</span>
+          <span class="text-[11px] px-2 py-0.5 rounded bg-cyan-950 text-cyan-400 border border-cyan-800/50 font-mono">ADMIN</span>
         </div>
       </div>
-      <div id="header-user-actions" class="flex items-center space-x-3" style="display: none;">
-        <span id="header-server-name" class="text-xs text-gray-400 hidden sm:inline-block bg-gray-800 px-2.5 py-1 rounded-full"></span>
-        <button id="btn-logout" class="text-xs bg-gray-800 hover:bg-gray-700 text-gray-300 hover:text-white px-3 py-1.5 rounded-lg border border-gray-700 transition">
+
+      <div id="header-user-actions" class="flex items-center gap-2 sm:gap-3" style="display: none;">
+        <span id="header-server-name" class="text-xs text-gray-300 hidden md:inline-block bg-gray-800/90 border border-gray-700 px-3 py-1 rounded-full"></span>
+        <a href="/" class="text-xs bg-gray-800 hover:bg-gray-700 text-gray-300 hover:text-white px-3 py-1.5 rounded-lg border border-gray-700 transition">
+          Visitor Portal
+        </a>
+        <span id="live-refresh-indicator" class="text-[11px] text-emerald-300 hidden sm:inline-flex items-center gap-1.5 bg-emerald-950/60 border border-emerald-800/50 px-2.5 py-1 rounded-full" title="Auto-refreshes every 3 seconds while this tab is visible">
+          <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+          <span>Live · 3s</span>
+        </span>
+        <button id="btn-global-refresh" type="button" class="text-xs bg-gray-800 hover:bg-gray-700 text-cyan-300 px-3 py-1.5 rounded-lg border border-gray-700 transition" title="Refresh Dashboard">
+          ↻ Refresh
+        </button>
+        <button id="btn-logout" type="button" class="text-xs bg-gray-800 hover:bg-red-950/60 text-gray-300 hover:text-red-300 px-3 py-1.5 rounded-lg border border-gray-700 hover:border-red-800/60 transition">
           Log Out
         </button>
       </div>
     </div>
   </header>
 
-  <!-- Login Modal / Screen -->
+  <!-- Login Screen -->
   <div id="login-modal" class="flex-1 flex items-center justify-center p-4">
-    <div class="max-w-md w-full bg-gray-900 border border-gray-800 p-8 rounded-2xl shadow-2xl glow-cyan space-y-6">
+    <div class="max-w-md w-full bg-gray-900 border border-gray-800 p-7 sm:p-8 rounded-2xl shadow-2xl glow-cyan space-y-6">
       <div class="text-center space-y-2">
         <div class="w-14 h-14 bg-gradient-to-tr from-cyan-500 to-indigo-500 rounded-2xl flex items-center justify-center mx-auto text-2xl shadow-lg">
           🔒
         </div>
         <h2 class="text-xl font-bold text-white">Admin Authentication</h2>
-        <p class="text-xs text-gray-400">Enter the administrator password configured for this Whisker server.</p>
+        <p class="text-xs text-gray-400">Enter the administrator password configured for this Whisker Home Server.</p>
       </div>
       <form id="login-form" class="space-y-4">
         <div>
-          <label class="block text-xs font-medium text-gray-300 mb-1">Administrator Password</label>
-          <input type="password" id="login-password" required autofocus
-                 class="w-full bg-gray-950 border border-gray-700 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500 transition"
-                 placeholder="Enter admin password">
+          <label for="login-password" class="block text-xs font-medium text-gray-300 mb-1.5">Administrator Password</label>
+          <div class="relative">
+            <input type="password" id="login-password" required autofocus
+                   class="w-full bg-gray-950 border border-gray-700 rounded-xl pl-4 pr-16 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500 transition"
+                   placeholder="Enter admin password">
+            <button type="button" id="btn-toggle-login-pwd" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-gray-400 hover:text-cyan-300 px-2 py-1 rounded">
+              Show
+            </button>
+          </div>
         </div>
-        <div id="login-error" class="text-xs text-red-400 hidden"></div>
+        <div id="login-error" class="text-xs text-red-400 bg-red-950/40 border border-red-900/50 rounded-xl px-3 py-2 hidden"></div>
         <button type="submit" id="btn-login-submit"
-                class="w-full bg-gradient-to-r from-cyan-500 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-medium py-2.5 rounded-xl text-sm transition shadow-lg">
-          Sign In to Admin
+                class="w-full bg-gradient-to-r from-cyan-500 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-semibold py-2.5 rounded-xl text-sm transition shadow-lg">
+          Sign In to Admin Console
         </button>
       </form>
+      <div class="text-center pt-1">
+        <a href="/" class="text-xs text-gray-500 hover:text-cyan-400 transition">← Back to Visitor Portal</a>
+      </div>
     </div>
   </div>
 
-  <!-- Main Dashboard Container -->
-  <main id="admin-dashboard" class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6" style="display: none;">
+  <!-- Main Dashboard -->
+  <main id="admin-dashboard" class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6" style="display: none;">
+
+    <!-- Setup Callouts -->
+    <div id="setup-alerts" class="space-y-3 hidden"></div>
 
     <!-- Metrics Overview -->
     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -87,16 +116,16 @@
           <span class="text-base">📱</span>
         </div>
         <div class="text-2xl font-bold text-white" id="stat-hosts-count">0</div>
-        <div class="text-xs text-cyan-400 mt-1" id="stat-admin-name">Admin: Loading...</div>
+        <div class="text-xs text-cyan-400 mt-1 truncate" id="stat-admin-name">Loading...</div>
       </div>
 
       <div class="bg-gray-900/90 border border-gray-800 p-5 rounded-2xl">
         <div class="flex items-center justify-between text-gray-400 text-xs mb-1">
-          <span>Connected Clients & Web</span>
+          <span>Paired Clients & Guests</span>
           <span class="text-base">👥</span>
         </div>
         <div class="text-2xl font-bold text-white" id="stat-clients-count">0</div>
-        <div class="text-xs text-gray-500 mt-1">Web, CLI, and Widget sessions</div>
+        <div class="text-xs text-gray-400 mt-1" id="stat-clients-detail">Web, CLI, Embed & Mobile</div>
       </div>
 
       <div class="bg-gray-900/90 border border-gray-800 p-5 rounded-2xl">
@@ -104,51 +133,51 @@
           <span>Server Status</span>
           <span class="text-base">🌐</span>
         </div>
-        <div class="text-lg font-bold text-emerald-400 flex items-center gap-1.5">
+        <div id="stat-server-state" class="text-lg font-bold text-emerald-400 flex items-center gap-1.5">
           <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"></span>
           <span>Operational</span>
         </div>
         <div class="text-xs text-gray-400 mt-1 font-mono" id="stat-server-port">Port: 3000</div>
       </div>
 
-      <div class="bg-gray-900/90 border border-gray-800 p-5 rounded-2xl">
+      <div class="bg-gray-900/90 border border-gray-800 p-5 rounded-2xl cursor-pointer hover:border-gray-700 transition" id="card-fcm-status">
         <div class="flex items-center justify-between text-gray-400 text-xs mb-1">
           <span>Push Alerts (FCM)</span>
           <span class="text-base">🔔</span>
         </div>
         <div class="text-base font-bold" id="stat-fcm-status">Checking...</div>
-        <div class="text-xs text-gray-500 mt-1" id="stat-fcm-detail">Battery-efficient tickles</div>
+        <div class="text-xs text-gray-400 mt-1 truncate" id="stat-fcm-detail">Battery-efficient wake tickles</div>
       </div>
     </div>
 
     <!-- Tab Navigation -->
-    <div class="border-b border-gray-800 flex space-x-8 text-sm">
-      <button class="tab-btn py-3 px-1 tab-active transition flex items-center gap-2" data-tab="tab-hosts">
-        <span>📱 Mobile Applications</span>
-        <span id="badge-hosts-count" class="bg-gray-800 text-gray-400 text-xs px-2 py-0.5 rounded-full">0</span>
+    <div class="border-b border-gray-800 flex space-x-6 sm:space-x-8 text-sm overflow-x-auto no-scrollbar">
+      <button type="button" class="tab-btn py-3 px-1 tab-active transition flex items-center gap-2 whitespace-nowrap shrink-0" data-tab="tab-hosts">
+        <span>📱 Mobile Apps</span>
+        <span id="badge-hosts-count" class="bg-gray-800 text-gray-300 text-xs px-2 py-0.5 rounded-full">0</span>
+        <span id="badge-hosts-pending" class="hidden bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[11px] px-2 py-0.5 rounded-full">0 pending</span>
       </button>
-      <button class="tab-btn py-3 px-1 text-gray-400 hover:text-gray-200 transition flex items-center gap-2" data-tab="tab-clients">
+      <button type="button" class="tab-btn py-3 px-1 text-gray-400 hover:text-gray-200 transition flex items-center gap-2 whitespace-nowrap shrink-0" data-tab="tab-clients">
         <span>👥 Clients & Pairings</span>
-        <span id="badge-clients-count" class="bg-gray-800 text-gray-400 text-xs px-2 py-0.5 rounded-full">0</span>
+        <span id="badge-clients-count" class="bg-gray-800 text-gray-300 text-xs px-2 py-0.5 rounded-full">0</span>
+        <span id="badge-clients-pending" class="hidden bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[11px] px-2 py-0.5 rounded-full">0 pending</span>
       </button>
-      <button class="tab-btn py-3 px-1 text-gray-400 hover:text-gray-200 transition flex items-center gap-2" data-tab="tab-storage">
-        <span>💾 Storage & Settings</span>
-      </button>
-      <button class="tab-btn py-3 px-1 text-gray-400 hover:text-gray-200 transition flex items-center gap-2" data-tab="tab-invites">
+      <button type="button" class="tab-btn py-3 px-1 text-gray-400 hover:text-gray-200 transition flex items-center gap-2 whitespace-nowrap shrink-0" data-tab="tab-invites">
         <span>🎫 Invites</span>
+        <span id="badge-invites-count" class="bg-gray-800 text-gray-300 text-xs px-2 py-0.5 rounded-full">0</span>
+      </button>
+      <button type="button" class="tab-btn py-3 px-1 text-gray-400 hover:text-gray-200 transition flex items-center gap-2 whitespace-nowrap shrink-0" data-tab="tab-storage">
+        <span>⚙️ Storage & Settings</span>
       </button>
     </div>
 
     <!-- Tab 1: Mobile Applications (Hosts) -->
     <div id="tab-hosts" class="tab-content space-y-4">
-      <div class="flex items-center justify-between">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h3 class="text-lg font-bold text-white">Registered Mobile Applications</h3>
-          <p class="text-xs text-gray-400">Mobile apps paired with this Home Server. Transfer administrator rights or remove devices.</p>
+          <p class="text-xs text-gray-400">Approve companion phones, toggle direct calls or embed widget access, transfer primary Admin rights, or remove devices.</p>
         </div>
-        <button id="btn-refresh-hosts" class="text-xs bg-gray-800 hover:bg-gray-700 text-gray-300 px-3 py-1.5 rounded-lg border border-gray-700 transition">
-          ↻ Refresh
-        </button>
       </div>
 
       <div class="bg-gray-900 border border-gray-800 rounded-2xl overflow-hidden shadow">
@@ -157,9 +186,9 @@
             <thead class="bg-gray-950/70 text-gray-400 uppercase tracking-wider border-b border-gray-800 font-semibold">
               <tr>
                 <th class="px-5 py-3.5">Device / Username</th>
-                <th class="px-5 py-3.5">Role</th>
+                <th class="px-5 py-3.5">Role & Approval</th>
                 <th class="px-5 py-3.5">Presence</th>
-                <th class="px-5 py-3.5">Features</th>
+                <th class="px-5 py-3.5">Capabilities (Click to Toggle)</th>
                 <th class="px-5 py-3.5">UUID</th>
                 <th class="px-5 py-3.5 text-right">Actions</th>
               </tr>
@@ -176,14 +205,20 @@
 
     <!-- Tab 2: Clients & Pairings -->
     <div id="tab-clients" class="tab-content space-y-4" style="display: none;">
-      <div class="flex items-center justify-between">
+      <div class="flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div>
           <h3 class="text-lg font-bold text-white">Client Pairings & Visitor Sessions</h3>
-          <p class="text-xs text-gray-400">All external web visitors, CLI agents, embed widgets, and peer connections registered with the server.</p>
+          <p class="text-xs text-gray-400">Approve pending requests or revoke access for Web visitors, CLI agents, Embed widgets, and remote peers.</p>
         </div>
-        <button id="btn-refresh-clients" class="text-xs bg-gray-800 hover:bg-gray-700 text-gray-300 px-3 py-1.5 rounded-lg border border-gray-700 transition">
-          ↻ Refresh
-        </button>
+        <div class="flex flex-wrap items-center gap-2">
+          <select id="clients-status-filter" class="bg-gray-950 border border-gray-700 rounded-xl px-3 py-1.5 text-xs text-gray-200 focus:outline-none focus:border-cyan-500">
+            <option value="ALL">All Statuses</option>
+            <option value="PENDING">Pending Only</option>
+            <option value="APPROVED">Approved Only</option>
+          </select>
+          <input type="text" id="clients-search" placeholder="Filter by name, type, UUID..."
+                 class="bg-gray-950 border border-gray-700 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-cyan-500 w-52">
+        </div>
       </div>
 
       <div class="bg-gray-900 border border-gray-800 rounded-2xl overflow-hidden shadow">
@@ -194,6 +229,7 @@
                 <th class="px-5 py-3.5">Client Name</th>
                 <th class="px-5 py-3.5">Type</th>
                 <th class="px-5 py-3.5">Status</th>
+                <th class="px-5 py-3.5">Paired Host(s)</th>
                 <th class="px-5 py-3.5">Presence</th>
                 <th class="px-5 py-3.5">UUID</th>
                 <th class="px-5 py-3.5 text-right">Actions</th>
@@ -201,7 +237,7 @@
             </thead>
             <tbody id="clients-table-body" class="divide-y divide-gray-800/60 text-gray-300">
               <tr>
-                <td colspan="6" class="px-5 py-8 text-center text-gray-500">Loading client pairings...</td>
+                <td colspan="7" class="px-5 py-8 text-center text-gray-500">Loading client pairings...</td>
               </tr>
             </tbody>
           </table>
@@ -209,55 +245,20 @@
       </div>
     </div>
 
-    <!-- Tab 3: Storage & Server Settings -->
-    <div id="tab-storage" class="tab-content space-y-6" style="display: none;">
-      <div class="bg-gray-900 border border-gray-800 rounded-2xl p-6 space-y-6 max-w-3xl">
-        <div>
-          <h3 class="text-lg font-bold text-white">Storage & System Settings</h3>
-          <p class="text-xs text-gray-400">Configure file storage destinations for upcoming photo and media backup features, and server identification.</p>
-        </div>
-
-        <form id="settings-form" class="space-y-5">
-          <div>
-            <label class="block text-xs font-semibold text-gray-300 uppercase tracking-wider mb-1.5">Home Server Name</label>
-            <input type="text" id="cfg-server-name" class="w-full bg-gray-950 border border-gray-700 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500" placeholder="Home Base">
-            <p class="text-[11px] text-gray-500 mt-1">Displayed in the Android app, Web Visitor portal, and CLI.</p>
-          </div>
-
-          <div>
-            <label class="block text-xs font-semibold text-gray-300 uppercase tracking-wider mb-1.5">File Storage Directory</label>
-            <input type="text" id="cfg-files-path" class="w-full bg-gray-950 border border-gray-700 rounded-xl px-4 py-2.5 text-sm font-mono text-cyan-300 focus:outline-none focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500" placeholder="/data/files">
-            <p class="text-[11px] text-gray-500 mt-1">Destination path on disk for all incoming shared files, photos, media, and attachments.</p>
-          </div>
-
-          <div class="pt-4 border-t border-gray-800">
-            <h4 class="text-sm font-bold text-white mb-2">Change Administrator Password</h4>
-            <div class="max-w-md">
-              <label class="block text-xs font-medium text-gray-400 mb-1">New Password (leave blank to keep current)</label>
-              <input type="password" id="cfg-new-password" class="w-full bg-gray-950 border border-gray-700 rounded-xl px-4 py-2 text-sm text-white focus:outline-none focus:border-cyan-500" placeholder="••••••••">
-            </div>
-          </div>
-
-          <div class="flex items-center justify-between pt-4">
-            <div id="settings-status-msg" class="text-xs"></div>
-            <button type="submit" id="btn-save-settings" class="bg-cyan-600 hover:bg-cyan-500 text-white font-medium px-5 py-2.5 rounded-xl text-xs transition shadow-lg">
-              Save Configuration
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-
-    <!-- Tab 4: Invites -->
+    <!-- Tab 3: Invites -->
     <div id="tab-invites" class="tab-content space-y-4" style="display: none;">
-      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <h3 class="text-lg font-bold text-white">Invite Codes & Pairing Links</h3>
-          <p class="text-xs text-gray-400">Generate one-time invite codes to onboard mobile apps, web visitors, or CLI clients.</p>
+          <p class="text-xs text-gray-400">Generate one-time invite links to onboard Web visitors, CLI agents, or remote Mobile peers.</p>
         </div>
-        <div class="flex items-center gap-2">
-          <input type="text" id="new-invite-name" placeholder="Contact or Device Name" class="bg-gray-950 border border-gray-700 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-cyan-500">
-          <button id="btn-create-invite" class="bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-medium px-4 py-2 rounded-xl transition shadow">
+        <div class="flex flex-wrap items-center gap-2">
+          <input type="text" id="new-invite-name" placeholder="Contact or Device Name"
+                 class="bg-gray-950 border border-gray-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-500">
+          <select id="invite-host-select" class="bg-gray-950 border border-gray-700 rounded-xl px-3 py-2 text-xs text-gray-200 focus:outline-none focus:border-cyan-500">
+            <option value="">Default Admin Host</option>
+          </select>
+          <button type="button" id="btn-create-invite" class="bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold px-4 py-2 rounded-xl transition shadow">
             + Generate Invite
           </button>
         </div>
@@ -270,6 +271,7 @@
               <tr>
                 <th class="px-5 py-3.5">Code</th>
                 <th class="px-5 py-3.5">Target Name</th>
+                <th class="px-5 py-3.5">Target Host</th>
                 <th class="px-5 py-3.5">Status</th>
                 <th class="px-5 py-3.5">Created</th>
                 <th class="px-5 py-3.5 text-right">Actions</th>
@@ -277,7 +279,7 @@
             </thead>
             <tbody id="invites-table-body" class="divide-y divide-gray-800/60 text-gray-300">
               <tr>
-                <td colspan="5" class="px-5 py-8 text-center text-gray-500">Loading invite links...</td>
+                <td colspan="6" class="px-5 py-8 text-center text-gray-500">Loading invite links...</td>
               </tr>
             </tbody>
           </table>
@@ -285,22 +287,133 @@
       </div>
     </div>
 
+    <!-- Tab 4: Storage & Server Settings -->
+    <div id="tab-storage" class="tab-content space-y-6" style="display: none;">
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <!-- General Server Config -->
+        <div class="bg-gray-900 border border-gray-800 rounded-2xl p-6 space-y-5">
+          <div>
+            <h3 class="text-lg font-bold text-white">Storage & System Settings</h3>
+            <p class="text-xs text-gray-400">Configure server identity, shared file vault directory, and admin credentials.</p>
+          </div>
+
+          <form id="settings-form" class="space-y-4">
+            <div>
+              <label for="cfg-server-name" class="block text-xs font-semibold text-gray-300 uppercase tracking-wider mb-1.5">Home Server Name</label>
+              <input type="text" id="cfg-server-name" class="w-full bg-gray-950 border border-gray-700 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500" placeholder="Home Base">
+              <p class="text-[11px] text-gray-500 mt-1">Displayed in the Android app, Web Visitor portal, and CLI.</p>
+            </div>
+
+            <div>
+              <label for="cfg-files-path" class="block text-xs font-semibold text-gray-300 uppercase tracking-wider mb-1.5">File Storage Directory</label>
+              <input type="text" id="cfg-files-path" class="w-full bg-gray-950 border border-gray-700 rounded-xl px-4 py-2.5 text-sm font-mono text-cyan-300 focus:outline-none focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500" placeholder="/data/files">
+              <p class="text-[11px] text-gray-500 mt-1">Root folder on disk where uploaded files, photos, and media attachments are saved.</p>
+            </div>
+
+            <div class="pt-3 border-t border-gray-800 space-y-3">
+              <h4 class="text-sm font-bold text-white">Change Administrator Password</h4>
+              <div>
+                <label for="cfg-new-password" class="block text-xs font-medium text-gray-400 mb-1">New Password (leave blank to keep current)</label>
+                <input type="password" id="cfg-new-password" class="w-full bg-gray-950 border border-gray-700 rounded-xl px-4 py-2 text-sm text-white focus:outline-none focus:border-cyan-500" placeholder="••••••••">
+              </div>
+              <div>
+                <label for="cfg-confirm-password" class="block text-xs font-medium text-gray-400 mb-1">Confirm New Password</label>
+                <input type="password" id="cfg-confirm-password" class="w-full bg-gray-950 border border-gray-700 rounded-xl px-4 py-2 text-sm text-white focus:outline-none focus:border-cyan-500" placeholder="••••••••">
+              </div>
+            </div>
+
+            <div class="flex items-center justify-between pt-2">
+              <div id="settings-status-msg" class="text-xs"></div>
+              <button type="submit" id="btn-save-settings" class="bg-cyan-600 hover:bg-cyan-500 text-white font-semibold px-5 py-2.5 rounded-xl text-xs transition shadow-lg">
+                Save Configuration
+              </button>
+            </div>
+          </form>
+        </div>
+
+        <!-- FCM Service Account Card -->
+        <div class="bg-gray-900 border border-gray-800 rounded-2xl p-6 space-y-5 flex flex-col justify-between">
+          <div class="space-y-4">
+            <div class="flex items-start justify-between gap-3">
+              <div>
+                <h3 class="text-lg font-bold text-white">FCM Push Credentials</h3>
+                <p class="text-xs text-gray-400">Upload or replace <code class="text-cyan-400 font-mono">whisker-push-sa.json</code> to wake backgrounded mobile apps reliably.</p>
+              </div>
+              <span id="settings-fcm-badge" class="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-gray-800 text-gray-400 shrink-0">Checking...</span>
+            </div>
+
+            <div id="sa-drop-zone" class="border-2 border-dashed border-gray-700 hover:border-cyan-500/70 rounded-2xl p-5 text-center transition cursor-pointer bg-gray-950/60">
+              <input type="file" id="sa-file-input" accept=".json,application/json" class="hidden">
+              <div class="text-2xl mb-1.5">🔑</div>
+              <div class="text-xs font-medium text-gray-200">Click to select or drop <span class="text-cyan-400 font-mono">whisker-push-sa.json</span></div>
+              <div class="text-[11px] text-gray-500 mt-1">Must contain <code class="font-mono">project_id</code>, <code class="font-mono">client_email</code>, and <code class="font-mono">private_key</code>.</div>
+            </div>
+
+            <div>
+              <label for="sa-json-paste" class="block text-xs font-medium text-gray-400 mb-1">Or paste service account JSON directly</label>
+              <textarea id="sa-json-paste" rows="5" class="w-full bg-gray-950 border border-gray-700 rounded-xl p-3 text-xs font-mono text-gray-200 focus:outline-none focus:border-cyan-500" placeholder='{"type": "service_account", "project_id": "...", ...}'></textarea>
+            </div>
+          </div>
+
+          <div class="flex items-center justify-between pt-2">
+            <div id="sa-status-msg" class="text-xs"></div>
+            <button type="button" id="btn-upload-sa" class="bg-indigo-600 hover:bg-indigo-500 text-white font-semibold px-5 py-2.5 rounded-xl text-xs transition shadow-lg">
+              Upload Service Account
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
   </main>
+
+  <!-- Custom Confirmation Modal -->
+  <div id="confirm-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/70 backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title">
+    <div class="max-w-md w-full bg-gray-900 border border-gray-700 rounded-2xl p-6 shadow-2xl space-y-4">
+      <div class="flex items-start gap-3">
+        <div id="confirm-modal-icon" class="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-lg shrink-0">⚠️</div>
+        <div class="space-y-1">
+          <h4 id="confirm-modal-title" class="text-base font-bold text-white">Confirm Action</h4>
+          <p id="confirm-modal-message" class="text-xs text-gray-300 leading-relaxed"></p>
+        </div>
+      </div>
+      <div class="flex items-center justify-end gap-2 pt-2">
+        <button type="button" id="confirm-modal-cancel" class="px-4 py-2 rounded-xl text-xs font-medium bg-gray-800 hover:bg-gray-700 text-gray-300 border border-gray-700 transition">
+          Cancel
+        </button>
+        <button type="button" id="confirm-modal-ok" class="px-4 py-2 rounded-xl text-xs font-semibold bg-red-600 hover:bg-red-500 text-white transition shadow">
+          Confirm
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0"></div>
 
   <script>
     // State
     let adminToken = sessionStorage.getItem('whisker_admin_token') || '';
     let currentOverview = null;
+    let activeTab = 'tab-hosts';
+    let confirmCallback = null;
+    let autoRefreshTimer = null;
+    let isLoadingOverview = false;
+    let settingsDirty = false;
+    const AUTO_REFRESH_MS = 3000;
 
     // Elements
     const loginModal = document.getElementById('login-modal');
     const loginForm = document.getElementById('login-form');
     const loginPassword = document.getElementById('login-password');
+    const btnToggleLoginPwd = document.getElementById('btn-toggle-login-pwd');
     const loginError = document.getElementById('login-error');
     const adminDashboard = document.getElementById('admin-dashboard');
     const headerUserActions = document.getElementById('header-user-actions');
     const headerServerName = document.getElementById('header-server-name');
     const btnLogout = document.getElementById('btn-logout');
+    const btnGlobalRefresh = document.getElementById('btn-global-refresh');
+    const setupAlerts = document.getElementById('setup-alerts');
 
     // Init
     if (adminToken) {
@@ -309,19 +422,143 @@
       showLogin();
     }
 
-    function showLogin() {
+    function showToast(message, type = 'info') {
+      const container = document.getElementById('toast-container');
+      const toast = document.createElement('div');
+      const styles = {
+        success: 'bg-emerald-950/95 border-emerald-700/70 text-emerald-200',
+        error: 'bg-red-950/95 border-red-700/70 text-red-200',
+        info: 'bg-gray-900/95 border-cyan-700/60 text-cyan-100'
+      };
+      toast.className = `pointer-events-auto border rounded-xl px-4 py-3 text-xs shadow-xl backdrop-blur flex items-center justify-between gap-3 transition-opacity duration-200 ${styles[type] || styles.info}`;
+      const textSpan = document.createElement('span');
+      textSpan.textContent = message;
+      toast.appendChild(textSpan);
+      container.appendChild(toast);
+      setTimeout(() => {
+        toast.style.opacity = '0';
+        setTimeout(() => toast.remove(), 220);
+      }, 3400);
+    }
+
+    function openConfirmModal({ title, message, confirmLabel = 'Confirm', danger = true, icon = '⚠️', onConfirm }) {
+      const modal = document.getElementById('confirm-modal');
+      document.getElementById('confirm-modal-title').textContent = title;
+      document.getElementById('confirm-modal-message').textContent = message;
+      document.getElementById('confirm-modal-icon').textContent = icon;
+      const okBtn = document.getElementById('confirm-modal-ok');
+      okBtn.textContent = confirmLabel;
+      okBtn.className = danger
+        ? 'px-4 py-2 rounded-xl text-xs font-semibold bg-red-600 hover:bg-red-500 text-white transition shadow'
+        : 'px-4 py-2 rounded-xl text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-white transition shadow';
+      confirmCallback = onConfirm;
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+    }
+
+    function closeConfirmModal() {
+      const modal = document.getElementById('confirm-modal');
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+      confirmCallback = null;
+    }
+
+    document.getElementById('confirm-modal-cancel').addEventListener('click', closeConfirmModal);
+    document.getElementById('confirm-modal-ok').addEventListener('click', async () => {
+      const cb = confirmCallback;
+      closeConfirmModal();
+      if (cb) await cb();
+    });
+    document.getElementById('confirm-modal').addEventListener('click', (e) => {
+      if (e.target.id === 'confirm-modal') closeConfirmModal();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeConfirmModal();
+    });
+
+    function stopAutoRefresh() {
+      if (autoRefreshTimer !== null) {
+        clearInterval(autoRefreshTimer);
+        autoRefreshTimer = null;
+      }
+    }
+
+    function startAutoRefresh() {
+      if (autoRefreshTimer !== null) return;
+      autoRefreshTimer = setInterval(() => {
+        if (!adminToken || document.hidden) return;
+        loadOverview(false, true);
+      }, AUTO_REFRESH_MS);
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && adminToken && adminDashboard.style.display === 'block') {
+        loadOverview(false, true);
+      }
+    });
+
+    function showLogin(errorText = '') {
+      stopAutoRefresh();
       loginModal.style.display = 'flex';
       adminDashboard.style.display = 'none';
       headerUserActions.style.display = 'none';
       loginPassword.value = '';
-      loginError.classList.add('hidden');
+      if (errorText) {
+        loginError.textContent = errorText;
+        loginError.classList.remove('hidden');
+      } else {
+        loginError.classList.add('hidden');
+      }
     }
 
     function showDashboard() {
       loginModal.style.display = 'none';
       adminDashboard.style.display = 'block';
       headerUserActions.style.display = 'flex';
+      startAutoRefresh();
     }
+
+    function switchTab(targetTab) {
+      activeTab = targetTab;
+      document.querySelectorAll('.tab-btn').forEach(b => {
+        const isTarget = b.getAttribute('data-tab') === targetTab;
+        b.classList.toggle('tab-active', isTarget);
+        b.classList.toggle('text-gray-400', !isTarget);
+      });
+      document.querySelectorAll('.tab-content').forEach(c => {
+        c.style.display = (c.id === targetTab) ? 'block' : 'none';
+      });
+    }
+
+    async function adminApi(payload) {
+      const res = await fetch('/api/host', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${adminToken}`,
+          'X-Admin-Token': adminToken
+        },
+        body: JSON.stringify(payload)
+      });
+      if (res.status === 401) {
+        adminToken = '';
+        sessionStorage.removeItem('whisker_admin_token');
+        showLogin('Admin session expired. Please sign in again.');
+        throw new Error('UNAUTHORIZED');
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Request failed (${res.status})`);
+      }
+      return data;
+    }
+
+    // Login Password Visibility Toggle
+    btnToggleLoginPwd.addEventListener('click', () => {
+      const showing = loginPassword.type === 'text';
+      loginPassword.type = showing ? 'password' : 'text';
+      btnToggleLoginPwd.textContent = showing ? 'Show' : 'Hide';
+    });
 
     // Login Form Submit
     loginForm.addEventListener('submit', async (e) => {
@@ -340,7 +577,7 @@
         if (res.ok && data.token) {
           adminToken = data.token;
           sessionStorage.setItem('whisker_admin_token', adminToken);
-          loadOverview();
+          await loadOverview();
         } else {
           loginError.textContent = data.error || 'Invalid administrator password.';
           loginError.classList.remove('hidden');
@@ -352,91 +589,190 @@
     });
 
     // Logout
-    btnLogout.addEventListener('click', () => {
+    btnLogout.addEventListener('click', async () => {
+      const tok = adminToken;
       adminToken = '';
       sessionStorage.removeItem('whisker_admin_token');
+      if (tok) {
+        try {
+          await fetch('/api/host', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${tok}`,
+              'X-Admin-Token': tok
+            },
+            body: JSON.stringify({ action: 'admin_logout' })
+          });
+        } catch (e) {}
+      }
       showLogin();
     });
 
     // Tab Navigation
     document.querySelectorAll('.tab-btn').forEach(btn => {
       btn.addEventListener('click', () => {
-        document.querySelectorAll('.tab-btn').forEach(b => {
-          b.classList.remove('tab-active');
-          b.classList.add('text-gray-400');
-        });
-        btn.classList.add('tab-active');
-        btn.classList.remove('text-gray-400');
-
-        const target = btn.getAttribute('data-tab');
-        document.querySelectorAll('.tab-content').forEach(c => c.style.display = 'none');
-        document.getElementById(target).style.display = 'block';
+        switchTab(btn.getAttribute('data-tab'));
       });
     });
 
-    // Load Dashboard Overview
-    async function loadOverview() {
-      try {
-        const res = await fetch('/api/host', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${adminToken}`,
-            'X-Admin-Token': adminToken
-          },
-          body: JSON.stringify({ action: 'sync' })
-        });
-        if (res.status === 401) {
-          adminToken = '';
-          sessionStorage.removeItem('whisker_admin_token');
-          showLogin();
-          return;
-        }
-        if (!res.ok) throw new Error('Failed to load admin overview');
+    document.getElementById('card-fcm-status').addEventListener('click', () => switchTab('tab-storage'));
+    btnGlobalRefresh.addEventListener('click', () => loadOverview(true));
 
-        const data = await res.json();
+    // Load Dashboard Overview
+    async function loadOverview(showFeedback = false, isSilent = false) {
+      if (isLoadingOverview) return;
+      isLoadingOverview = true;
+      try {
+        const data = await adminApi({ action: 'admin_overview' });
         currentOverview = data;
         showDashboard();
-        renderDashboard(data);
+        renderDashboard(data, isSilent);
+        if (showFeedback) showToast('Dashboard refreshed.', 'info');
       } catch (err) {
-        showLogin();
-        loginError.textContent = 'Session expired or could not reach server.';
-        loginError.classList.remove('hidden');
+        if (err.message !== 'UNAUTHORIZED' && !isSilent) {
+          showLogin('Could not load dashboard overview from Home Server.');
+        }
+      } finally {
+        isLoadingOverview = false;
       }
     }
 
-    function renderDashboard(data) {
-      // Header and Stats
-      headerServerName.textContent = `Server: ${data.server.name}`;
-      document.getElementById('stat-hosts-count').textContent = data.hosts.length;
-      document.getElementById('stat-clients-count').textContent = data.clients.length;
-      document.getElementById('stat-server-port').textContent = `Port: ${data.server.port}`;
+    function renderDashboard(data, isSilent = false) {
+      const hosts = data.hosts || [];
+      const clients = data.clients || [];
+      const invites = data.invites || [];
 
-      const adminHost = data.hosts.find(h => h.is_admin);
-      document.getElementById('stat-admin-name').textContent = adminHost ? `Admin: ${adminHost.username}` : 'No Admin Assigned';
+      headerServerName.textContent = `${data.server.name} · :${data.server.port}`;
 
-      const fcmEl = document.getElementById('stat-fcm-status');
-      if (data.fcm_configured) {
-        fcmEl.innerHTML = '<span class="text-emerald-400">Active</span>';
+      // Setup warnings
+      const alerts = [];
+      if (!data.initialized) {
+        alerts.push(`
+          <div class="bg-cyan-950/40 border border-cyan-800/60 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div class="text-xs text-cyan-200">
+              <strong class="font-semibold text-cyan-300">Mobile Pairing Needed:</strong>
+              No Android app is paired yet. Open the Whisker app and point it to this server URL to claim primary Admin status.
+            </div>
+          </div>
+        `);
+      }
+      if (!data.fcm_configured) {
+        alerts.push(`
+          <div class="bg-amber-950/40 border border-amber-800/60 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div class="text-xs text-amber-200">
+              <strong class="font-semibold text-amber-300">FCM Push Not Configured:</strong>
+              Upload <code class="font-mono text-amber-100">whisker-push-sa.json</code> so sleeping mobile devices receive wake tickles.
+            </div>
+            <button type="button" data-action="goto-settings" class="text-xs bg-amber-600/30 hover:bg-amber-600/50 text-amber-100 border border-amber-500/40 px-3 py-1.5 rounded-lg transition shrink-0">
+              Configure FCM →
+            </button>
+          </div>
+        `);
+      }
+      if (alerts.length > 0) {
+        setupAlerts.innerHTML = alerts.join('');
+        setupAlerts.classList.remove('hidden');
       } else {
-        fcmEl.innerHTML = '<span class="text-amber-400">Not Configured</span>';
+        setupAlerts.innerHTML = '';
+        setupAlerts.classList.add('hidden');
       }
 
-      document.getElementById('badge-hosts-count').textContent = data.hosts.length;
-      document.getElementById('badge-clients-count').textContent = data.clients.length;
+      // Stats cards
+      const approvedHosts = hosts.filter(h => h.status === 'APPROVED');
+      const pendingHosts = hosts.filter(h => h.status === 'PENDING');
+      const adminHost = hosts.find(h => h.is_admin);
 
-      // Render Hosts Table
-      renderHostsTable(data.hosts);
+      document.getElementById('stat-hosts-count').textContent = hosts.length;
+      document.getElementById('stat-admin-name').textContent = adminHost ? `Admin: ${adminHost.username}` : 'Awaiting first mobile pairing';
 
-      // Render Clients Table
-      renderClientsTable(data.clients);
+      const pendingClients = clients.filter(c => c.status === 'PENDING');
+      const onlineClients = clients.filter(c => c.is_online);
+      document.getElementById('stat-clients-count').textContent = clients.length;
+      document.getElementById('stat-clients-detail').textContent = `${onlineClients.length} online · ${pendingClients.length} pending`;
 
-      // Settings Form values
-      document.getElementById('cfg-server-name').value = data.settings.server_name || '';
-      document.getElementById('cfg-files-path').value = data.settings.files_storage_path || '/data/files';
+      const srvStateEl = document.getElementById('stat-server-state');
+      if (data.initialized) {
+        srvStateEl.className = 'text-lg font-bold text-emerald-400 flex items-center gap-1.5';
+        srvStateEl.innerHTML = '<span class="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"></span><span>Operational</span>';
+      } else {
+        srvStateEl.className = 'text-lg font-bold text-amber-400 flex items-center gap-1.5';
+        srvStateEl.innerHTML = '<span class="w-2.5 h-2.5 rounded-full bg-amber-400"></span><span>Awaiting Pairing</span>';
+      }
+      document.getElementById('stat-server-port').textContent = `Port: ${data.server.port}`;
 
-      // Render Invites Table
-      renderInvitesTable(data.invites || []);
+      const fcmEl = document.getElementById('stat-fcm-status');
+      const fcmDetail = document.getElementById('stat-fcm-detail');
+      const settingsFcmBadge = document.getElementById('settings-fcm-badge');
+      if (data.fcm_configured) {
+        fcmEl.innerHTML = '<span class="text-emerald-400">Active</span>';
+        fcmDetail.textContent = data.fcm_project_id ? `Project: ${data.fcm_project_id}` : 'Service account loaded';
+        settingsFcmBadge.className = 'text-[11px] font-semibold px-2.5 py-1 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-700/50 shrink-0';
+        settingsFcmBadge.textContent = data.fcm_project_id ? `Active (${data.fcm_project_id})` : 'Active';
+      } else {
+        fcmEl.innerHTML = '<span class="text-amber-400">Not Configured</span>';
+        fcmDetail.textContent = 'Click to upload whisker-push-sa.json';
+        settingsFcmBadge.className = 'text-[11px] font-semibold px-2.5 py-1 rounded-full bg-amber-950 text-amber-300 border border-amber-700/50 shrink-0';
+        settingsFcmBadge.textContent = 'Not Configured';
+      }
+
+      // Tab badges
+      document.getElementById('badge-hosts-count').textContent = hosts.length;
+      const hostsPendingBadge = document.getElementById('badge-hosts-pending');
+      if (pendingHosts.length > 0) {
+        hostsPendingBadge.textContent = `${pendingHosts.length} pending`;
+        hostsPendingBadge.classList.remove('hidden');
+      } else {
+        hostsPendingBadge.classList.add('hidden');
+      }
+
+      document.getElementById('badge-clients-count').textContent = clients.length;
+      const clientsPendingBadge = document.getElementById('badge-clients-pending');
+      if (pendingClients.length > 0) {
+        clientsPendingBadge.textContent = `${pendingClients.length} pending`;
+        clientsPendingBadge.classList.remove('hidden');
+      } else {
+        clientsPendingBadge.classList.add('hidden');
+      }
+
+      const activeInvitesCount = invites.filter(i => i.used !== 1).length;
+      document.getElementById('badge-invites-count').textContent = activeInvitesCount;
+
+      // Invite Host Selector
+      const inviteHostSelect = document.getElementById('invite-host-select');
+      const prevHostVal = inviteHostSelect.value;
+      if (approvedHosts.length > 0) {
+        inviteHostSelect.innerHTML = approvedHosts.map(h =>
+          `<option value="${escapeHtml(h.uuid)}">${escapeHtml(h.username || 'Mobile App')}${h.is_admin ? ' (Admin)' : ''}</option>`
+        ).join('');
+        if (prevHostVal && approvedHosts.some(h => h.uuid === prevHostVal)) {
+          inviteHostSelect.value = prevHostVal;
+        } else if (adminHost) {
+          inviteHostSelect.value = adminHost.uuid;
+        }
+      } else {
+        inviteHostSelect.innerHTML = '<option value="">No paired mobile apps yet</option>';
+      }
+
+      // Render Tables & Forms (avoid disrupting an open confirmation modal during silent polling)
+      if (!(isSilent && confirmCallback !== null)) {
+        renderHostsTable(hosts);
+        renderClientsTable(clients);
+        renderInvitesTable(invites);
+      }
+
+      const settingsForm = document.getElementById('settings-form');
+      const cfgServerName = document.getElementById('cfg-server-name');
+      const cfgFilesPath = document.getElementById('cfg-files-path');
+      const editingSettings = settingsDirty || (settingsForm && settingsForm.contains(document.activeElement));
+      if (!isSilent || !editingSettings) {
+        if (document.activeElement !== cfgServerName && !settingsDirty) {
+          cfgServerName.value = data.settings.server_name || '';
+        }
+        if (document.activeElement !== cfgFilesPath && !settingsDirty) {
+          cfgFilesPath.value = data.settings.files_storage_path || '/data/files';
+        }
+      }
     }
 
     function renderHostsTable(hosts) {
@@ -448,39 +784,54 @@
 
       tbody.innerHTML = hosts.map(h => {
         const isAdmin = !!h.is_admin;
+        const status = h.status || 'PENDING';
         const roleBadge = isAdmin
           ? `<span class="badge-admin text-[10px] font-bold px-2 py-0.5 rounded-full inline-flex items-center gap-1">👑 ADMIN</span>`
           : `<span class="badge-companion text-[10px] font-medium px-2 py-0.5 rounded-full">COMPANION</span>`;
+
+        let approvalBadge = `<span class="text-[10px] text-emerald-400 bg-emerald-950/70 border border-emerald-800/40 px-2 py-0.5 rounded-full ml-1">Approved</span>`;
+        if (status === 'PENDING') {
+          approvalBadge = `<span class="text-[10px] text-amber-300 bg-amber-950/70 border border-amber-700/50 px-2 py-0.5 rounded-full ml-1">Pending</span>`;
+        } else if (status === 'REJECTED') {
+          approvalBadge = `<span class="text-[10px] text-red-300 bg-red-950/70 border border-red-800/50 px-2 py-0.5 rounded-full ml-1">Rejected</span>`;
+        }
 
         const presenceBadge = h.is_online
           ? `<span class="text-emerald-400 font-medium inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span> Online</span>`
           : `<span class="text-gray-500 inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-gray-600"></span> Offline</span>`;
 
-        const directCallBadge = h.allow_direct_calls
-          ? `<span class="text-[10px] bg-emerald-950 text-emerald-400 border border-emerald-800/40 px-1.5 py-0.5 rounded">Calls ON</span>`
-          : `<span class="text-[10px] bg-gray-800 text-gray-400 px-1.5 py-0.5 rounded">Calls OFF</span>`;
+        const callsOn = !!h.allow_direct_calls;
+        const widgetOn = (h.allow_widget !== 0);
 
-        const widgetBadge = (h.allow_widget !== 0)
-          ? `<span class="text-[10px] bg-cyan-950 text-cyan-400 border border-cyan-800/40 px-1.5 py-0.5 rounded ml-1">Widget ON</span>`
-          : `<span class="text-[10px] bg-gray-800 text-gray-400 px-1.5 py-0.5 rounded ml-1">Widget OFF</span>`;
+        const directCallBtn = `<button type="button" data-action="toggle-direct-calls" data-uuid="${escapeHtml(h.uuid)}" data-enabled="${callsOn ? '1' : '0'}" class="text-[11px] px-2 py-1 rounded-lg border transition ${callsOn ? 'bg-emerald-950/80 text-emerald-300 border-emerald-700/50 hover:bg-emerald-900/70' : 'bg-gray-800 text-gray-400 border-gray-700 hover:text-gray-200'}">Calls ${callsOn ? 'ON' : 'OFF'}</button>`;
+        const widgetBtn = `<button type="button" data-action="toggle-widget" data-uuid="${escapeHtml(h.uuid)}" data-enabled="${widgetOn ? '1' : '0'}" class="text-[11px] px-2 py-1 rounded-lg border transition ml-1.5 ${widgetOn ? 'bg-cyan-950/80 text-cyan-300 border-cyan-700/50 hover:bg-cyan-900/70' : 'bg-gray-800 text-gray-400 border-gray-700 hover:text-gray-200'}">Widget ${widgetOn ? 'ON' : 'OFF'}</button>`;
 
-        const makeAdminBtn = !isAdmin
-          ? `<button onclick="switchAdmin('${h.uuid}', '${escapeHtml(h.username)}')" class="text-xs bg-amber-600/20 hover:bg-amber-600/30 text-amber-300 border border-amber-600/40 px-2.5 py-1 rounded-lg transition mr-2">👑 Make Admin</button>`
-          : `<span class="text-xs text-amber-500 font-semibold mr-2">Primary Admin</span>`;
-
-        const deleteBtn = `<button onclick="deleteHost('${h.uuid}', '${escapeHtml(h.username)}')" class="text-xs bg-red-600/20 hover:bg-red-600/30 text-red-300 border border-red-600/40 px-2.5 py-1 rounded-lg transition">🗑️ Delete</button>`;
+        let actionBtns = '';
+        if (status === 'PENDING') {
+          actionBtns += `<button type="button" data-action="approve-host" data-uuid="${escapeHtml(h.uuid)}" data-name="${escapeHtml(h.username || 'Mobile App')}" class="text-xs bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 border border-emerald-600/40 px-2.5 py-1 rounded-lg transition mr-1.5">✓ Approve</button>`;
+          actionBtns += `<button type="button" data-action="reject-host" data-uuid="${escapeHtml(h.uuid)}" data-name="${escapeHtml(h.username || 'Mobile App')}" class="text-xs bg-amber-600/20 hover:bg-amber-600/35 text-amber-300 border border-amber-600/40 px-2.5 py-1 rounded-lg transition mr-1.5">✕ Reject</button>`;
+        } else if (!isAdmin && status === 'APPROVED') {
+          actionBtns += `<button type="button" data-action="switch-admin" data-uuid="${escapeHtml(h.uuid)}" data-name="${escapeHtml(h.username || 'Mobile App')}" class="text-xs bg-amber-600/20 hover:bg-amber-600/35 text-amber-300 border border-amber-600/40 px-2.5 py-1 rounded-lg transition mr-1.5">👑 Make Admin</button>`;
+        }
+        actionBtns += `<button type="button" data-action="delete-host" data-uuid="${escapeHtml(h.uuid)}" data-name="${escapeHtml(h.username || 'Mobile App')}" class="text-xs bg-red-600/20 hover:bg-red-600/35 text-red-300 border border-red-600/40 px-2.5 py-1 rounded-lg transition">🗑️ Delete</button>`;
 
         return `
           <tr class="hover:bg-gray-800/30 transition">
-            <td class="px-5 py-4 font-medium text-white flex items-center gap-2">
-              <span class="text-base">📱</span>
-              <span>${escapeHtml(h.username || 'Mobile App')}</span>
+            <td class="px-5 py-4 font-medium text-white">
+              <div class="flex items-center gap-2">
+                <span class="text-base">📱</span>
+                <span>${escapeHtml(h.username || 'Mobile App')}</span>
+              </div>
             </td>
-            <td class="px-5 py-4">${roleBadge}</td>
-            <td class="px-5 py-4">${presenceBadge}</td>
-            <td class="px-5 py-4">${directCallBadge}${widgetBadge}</td>
-            <td class="px-5 py-4 font-mono text-gray-400 text-[11px]" title="${h.uuid}">${h.uuid.substring(0, 10)}...</td>
-            <td class="px-5 py-4 text-right whitespace-nowrap">${makeAdminBtn}${deleteBtn}</td>
+            <td class="px-5 py-4 whitespace-nowrap">${roleBadge}${approvalBadge}</td>
+            <td class="px-5 py-4 whitespace-nowrap">${presenceBadge}</td>
+            <td class="px-5 py-4 whitespace-nowrap">${directCallBtn}${widgetBtn}</td>
+            <td class="px-5 py-4 font-mono text-gray-400 text-[11px] whitespace-nowrap">
+              <button type="button" data-action="copy-text" data-text="${escapeHtml(h.uuid)}" title="Copy full UUID: ${escapeHtml(h.uuid)}" class="hover:text-cyan-300 transition">
+                ${escapeHtml((h.uuid || '').substring(0, 12))}… 📋
+              </button>
+            </td>
+            <td class="px-5 py-4 text-right whitespace-nowrap">${actionBtns}</td>
           </tr>
         `;
       }).join('');
@@ -488,38 +839,65 @@
 
     function renderClientsTable(clients) {
       const tbody = document.getElementById('clients-table-body');
-      if (!clients || clients.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="6" class="px-5 py-8 text-center text-gray-500">No client pairings registered yet.</td></tr>';
+      const statusFilter = document.getElementById('clients-status-filter').value;
+      const query = (document.getElementById('clients-search').value || '').trim().toLowerCase();
+
+      const filtered = (clients || []).filter(c => {
+        if (statusFilter !== 'ALL' && c.status !== statusFilter) return false;
+        if (query) {
+          const hay = `${c.name || ''} ${c.client_type || ''} ${c.uuid || ''}`.toLowerCase();
+          if (!hay.includes(query)) return false;
+        }
+        return true;
+      });
+
+      if (filtered.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="7" class="px-5 py-8 text-center text-gray-500">No matching client pairings found.</td></tr>';
         return;
       }
 
-      tbody.innerHTML = clients.map(c => {
-        let typeBadge = `<span class="bg-gray-800 text-gray-300 text-[10px] px-2 py-0.5 rounded font-mono">${c.client_type || 'WEB'}</span>`;
+      tbody.innerHTML = filtered.map(c => {
+        let typeBadge = `<span class="bg-gray-800 text-gray-300 text-[10px] px-2 py-0.5 rounded font-mono">${escapeHtml(c.client_type || 'WEB')}</span>`;
         if (c.client_type === 'CLI') {
-          typeBadge = `<span class="bg-purple-950 text-purple-400 border border-purple-800/40 text-[10px] px-2 py-0.5 rounded font-mono">CLI AGENT</span>`;
+          typeBadge = `<span class="bg-purple-950 text-purple-300 border border-purple-800/50 text-[10px] px-2 py-0.5 rounded font-mono">CLI AGENT</span>`;
         } else if (c.client_type === 'EMBED') {
-          typeBadge = `<span class="bg-indigo-950 text-indigo-400 border border-indigo-800/40 text-[10px] px-2 py-0.5 rounded font-mono">EMBED WIDGET</span>`;
+          typeBadge = `<span class="bg-indigo-950 text-indigo-300 border border-indigo-800/50 text-[10px] px-2 py-0.5 rounded font-mono">EMBED WIDGET</span>`;
+        } else if (c.client_type === 'MOBILE') {
+          typeBadge = `<span class="bg-cyan-950 text-cyan-300 border border-cyan-800/50 text-[10px] px-2 py-0.5 rounded font-mono">REMOTE MOBILE</span>`;
         }
 
-        const isApproved = c.status === 'APPROVED';
-        const statusBadge = isApproved
-          ? `<span class="text-emerald-400 font-medium text-[11px]">Approved</span>`
-          : `<span class="text-amber-400 font-medium text-[11px]">Pending Approval</span>`;
+        const isPending = c.status === 'PENDING';
+        const statusBadge = isPending
+          ? `<span class="text-amber-300 bg-amber-950/60 border border-amber-700/40 px-2 py-0.5 rounded-full font-medium text-[11px]">Pending</span>`
+          : `<span class="text-emerald-400 font-medium text-[11px]">Approved</span>`;
+
+        const hostNames = (c.host_names && c.host_names.length > 0)
+          ? escapeHtml(c.host_names.join(', '))
+          : '<span class="text-gray-500">—</span>';
 
         const presence = c.is_online
-          ? `<span class="text-emerald-400 font-medium">Online</span>`
+          ? `<span class="text-emerald-400 font-medium inline-flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span> Online</span>`
           : `<span class="text-gray-500">Offline</span>`;
 
-        const deleteBtn = `<button onclick="deleteClient('${c.uuid}', '${escapeHtml(c.name)}')" class="text-xs bg-red-600/20 hover:bg-red-600/30 text-red-300 border border-red-600/40 px-2.5 py-1 rounded-lg transition">🗑️ Revoke</button>`;
+        let actionBtns = '';
+        if (isPending) {
+          actionBtns += `<button type="button" data-action="approve-client" data-uuid="${escapeHtml(c.uuid)}" data-name="${escapeHtml(c.name || 'Visitor')}" class="text-xs bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 border border-emerald-600/40 px-2.5 py-1 rounded-lg transition mr-1.5">✓ Approve</button>`;
+        }
+        actionBtns += `<button type="button" data-action="delete-client" data-uuid="${escapeHtml(c.uuid)}" data-name="${escapeHtml(c.name || 'Visitor')}" class="text-xs bg-red-600/20 hover:bg-red-600/35 text-red-300 border border-red-600/40 px-2.5 py-1 rounded-lg transition">🗑️ ${isPending ? 'Reject' : 'Revoke'}</button>`;
 
         return `
           <tr class="hover:bg-gray-800/30 transition">
             <td class="px-5 py-4 font-medium text-white">${escapeHtml(c.name || 'Visitor')}</td>
-            <td class="px-5 py-4">${typeBadge}</td>
-            <td class="px-5 py-4">${statusBadge}</td>
-            <td class="px-5 py-4 text-[11px]">${presence}</td>
-            <td class="px-5 py-4 font-mono text-gray-400 text-[11px]" title="${c.uuid}">${c.uuid.substring(0, 10)}...</td>
-            <td class="px-5 py-4 text-right">${deleteBtn}</td>
+            <td class="px-5 py-4 whitespace-nowrap">${typeBadge}</td>
+            <td class="px-5 py-4 whitespace-nowrap">${statusBadge}</td>
+            <td class="px-5 py-4 text-gray-300 text-[11px]">${hostNames}</td>
+            <td class="px-5 py-4 text-[11px] whitespace-nowrap">${presence}</td>
+            <td class="px-5 py-4 font-mono text-gray-400 text-[11px] whitespace-nowrap">
+              <button type="button" data-action="copy-text" data-text="${escapeHtml(c.uuid)}" title="Copy full UUID: ${escapeHtml(c.uuid)}" class="hover:text-cyan-300 transition">
+                ${escapeHtml((c.uuid || '').substring(0, 12))}… 📋
+              </button>
+            </td>
+            <td class="px-5 py-4 text-right whitespace-nowrap">${actionBtns}</td>
           </tr>
         `;
       }).join('');
@@ -528,7 +906,7 @@
     function renderInvitesTable(invites) {
       const tbody = document.getElementById('invites-table-body');
       if (!invites || invites.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="5" class="px-5 py-8 text-center text-gray-500">No active invites. Click "+ Generate Invite" to create one.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="6" class="px-5 py-8 text-center text-gray-500">No invites created yet. Click "+ Generate Invite" above.</td></tr>';
         return;
       }
 
@@ -542,209 +920,339 @@
         const inviteUrl = `${window.location.origin}/invite/${inv.code}`;
 
         const copyBtn = !isUsed
-          ? `<button onclick="copyInvite('${inviteUrl}')" class="text-xs bg-gray-800 hover:bg-gray-700 text-gray-300 px-2.5 py-1 rounded-lg mr-2 transition">📋 Copy</button>`
+          ? `<button type="button" data-action="copy-text" data-text="${escapeHtml(inviteUrl)}" class="text-xs bg-gray-800 hover:bg-gray-700 text-gray-200 px-2.5 py-1 rounded-lg mr-2 border border-gray-700 transition">📋 Copy Link</button>`
           : '';
-        const deleteBtn = `<button onclick="deleteInvite('${inv.code}')" class="text-xs bg-red-600/20 hover:bg-red-600/30 text-red-300 border border-red-600/40 px-2.5 py-1 rounded-lg transition">🗑️</button>`;
+        const deleteBtn = `<button type="button" data-action="delete-invite" data-code="${escapeHtml(inv.code)}" class="text-xs bg-red-600/20 hover:bg-red-600/35 text-red-300 border border-red-600/40 px-2.5 py-1 rounded-lg transition">🗑️</button>`;
 
         return `
           <tr class="hover:bg-gray-800/30 transition">
-            <td class="px-5 py-4 font-mono text-cyan-300 font-bold">${escapeHtml(inv.code)}</td>
+            <td class="px-5 py-4 font-mono text-cyan-300 font-bold whitespace-nowrap">${escapeHtml(inv.code)}</td>
             <td class="px-5 py-4 text-white">${escapeHtml(inv.name || 'General Invite')}</td>
-            <td class="px-5 py-4">${statusBadge}</td>
-            <td class="px-5 py-4 text-gray-400 text-[11px]">${dateStr}</td>
-            <td class="px-5 py-4 text-right">${copyBtn}${deleteBtn}</td>
+            <td class="px-5 py-4 text-gray-300">${escapeHtml(inv.host_name || 'Admin')}</td>
+            <td class="px-5 py-4 whitespace-nowrap">${statusBadge}</td>
+            <td class="px-5 py-4 text-gray-400 text-[11px] whitespace-nowrap">${escapeHtml(dateStr)}</td>
+            <td class="px-5 py-4 text-right whitespace-nowrap">${copyBtn}${deleteBtn}</td>
           </tr>
         `;
       }).join('');
     }
 
-    // Switch Admin Rights
-    window.switchAdmin = async function(hostUuid, hostName) {
-      if (!confirm(`Are you sure you want to transfer primary Administrator rights to "${hostName}"?`)) {
+    // Event Delegation for Dashboard Actions
+    document.getElementById('admin-dashboard').addEventListener('click', async (e) => {
+      const btn = e.target.closest('[data-action]');
+      if (!btn) return;
+      const action = btn.getAttribute('data-action');
+      const uuid = btn.getAttribute('data-uuid');
+      const name = btn.getAttribute('data-name') || 'item';
+
+      if (action === 'goto-settings') {
+        switchTab('tab-storage');
         return;
       }
-      try {
-        const res = await fetch('/api/host', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${adminToken}`,
-            'X-Admin-Token': adminToken
-          },
-          body: JSON.stringify({ action: 'switch_admin', host_uuid: hostUuid })
-        });
-        const data = await res.json();
-        if (res.ok && data.success) {
-          alert(`Primary Admin rights successfully transferred to ${hostName}.`);
-          loadOverview();
-        } else {
-          alert(data.error || 'Failed to switch administrator rights.');
-        }
-      } catch (err) {
-        alert('Network error while switching administrator rights.');
-      }
-    };
 
-    // Delete Host
-    window.deleteHost = async function(hostUuid, hostName) {
-      if (!confirm(`Are you sure you want to permanently delete mobile app "${hostName}"?\nThis will disconnect the device from this server.`)) {
+      if (action === 'copy-text') {
+        const text = btn.getAttribute('data-text') || '';
+        try {
+          await navigator.clipboard.writeText(text);
+          showToast('Copied to clipboard.', 'success');
+        } catch (err) {
+          showToast('Clipboard unavailable in this browser context.', 'error');
+        }
         return;
       }
-      try {
-        const res = await fetch('/api/host', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${adminToken}`,
-            'X-Admin-Token': adminToken
-          },
-          body: JSON.stringify({ action: 'delete_client', host_uuid: hostUuid })
-        });
-        const data = await res.json();
-        if (res.ok && data.success) {
-          loadOverview();
-        } else {
-          alert(data.error || 'Failed to delete mobile app.');
-        }
-      } catch (err) {
-        alert('Network error while deleting host.');
-      }
-    };
 
-    // Delete Client
-    window.deleteClient = async function(clientUuid, clientName) {
-      if (!confirm(`Are you sure you want to revoke and delete client "${clientName}"?`)) {
+      if (action === 'toggle-direct-calls') {
+        const nextVal = btn.getAttribute('data-enabled') !== '1';
+        try {
+          await adminApi({ action: 'direct_calls', host_uuid: uuid, allow_direct_calls: nextVal });
+          showToast(`Direct calls ${nextVal ? 'enabled' : 'disabled'}.`, 'success');
+          await loadOverview();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
         return;
       }
-      try {
-        const res = await fetch('/api/host', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${adminToken}`,
-            'X-Admin-Token': adminToken
-          },
-          body: JSON.stringify({ action: 'delete_client', client_uuid: clientUuid })
-        });
-        const data = await res.json();
-        if (res.ok && data.success) {
-          loadOverview();
-        } else {
-          alert(data.error || 'Failed to delete client.');
+
+      if (action === 'toggle-widget') {
+        const nextVal = btn.getAttribute('data-enabled') !== '1';
+        try {
+          await adminApi({ action: 'widget_access', host_uuid: uuid, allow_widget: nextVal });
+          showToast(`Embed widget ${nextVal ? 'enabled' : 'disabled'}.`, 'success');
+          await loadOverview();
+        } catch (err) {
+          showToast(err.message, 'error');
         }
-      } catch (err) {
-        alert('Network error while deleting client.');
+        return;
       }
-    };
 
-    // Save Settings
-    document.getElementById('settings-form').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const statusMsg = document.getElementById('settings-status-msg');
-      statusMsg.className = 'text-xs text-gray-400';
-      statusMsg.textContent = 'Saving...';
-
-      const sName = document.getElementById('cfg-server-name').value.trim();
-      const fPath = document.getElementById('cfg-files-path').value.trim();
-      const newPwd = document.getElementById('cfg-new-password').value.trim();
-
-      try {
-        const payload = {
-          server_name: sName,
-          files_storage_path: fPath
-        };
-        if (newPwd) {
-          payload.new_admin_password = newPwd;
+      if (action === 'approve-host') {
+        try {
+          await adminApi({ action: 'approve_host', host_uuid: uuid });
+          showToast(`Approved mobile app "${name}".`, 'success');
+          await loadOverview();
+        } catch (err) {
+          showToast(err.message, 'error');
         }
+        return;
+      }
 
-        const res = await fetch('/api/host', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${adminToken}`,
-            'X-Admin-Token': adminToken
-          },
-          body: JSON.stringify({ action: 'admin_config', ...payload })
-        });
-        const data = await res.json();
-        if (res.ok && data.success) {
-          statusMsg.className = 'text-xs text-emerald-400';
-          statusMsg.textContent = 'Configuration saved successfully!';
-          if (newPwd) {
-            document.getElementById('cfg-new-password').value = '';
+      if (action === 'reject-host') {
+        openConfirmModal({
+          title: 'Reject Mobile App',
+          message: `Reject pairing request from "${name}"?`,
+          confirmLabel: 'Reject',
+          onConfirm: async () => {
+            try {
+              await adminApi({ action: 'reject_host', host_uuid: uuid });
+              showToast(`Rejected "${name}".`, 'info');
+              await loadOverview();
+            } catch (err) {
+              showToast(err.message, 'error');
+            }
           }
-          setTimeout(() => { statusMsg.textContent = ''; }, 3000);
-          loadOverview();
-        } else {
-          statusMsg.className = 'text-xs text-red-400';
-          statusMsg.textContent = data.error || 'Failed to save configuration.';
-        }
-      } catch (err) {
-        statusMsg.className = 'text-xs text-red-400';
-        statusMsg.textContent = 'Network error while saving settings.';
+        });
+        return;
       }
+
+      if (action === 'switch-admin') {
+        openConfirmModal({
+          title: 'Transfer Primary Admin Rights',
+          message: `Transfer primary Administrator rights to "${name}"?`,
+          confirmLabel: 'Transfer Admin',
+          danger: false,
+          icon: '👑',
+          onConfirm: async () => {
+            try {
+              await adminApi({ action: 'transfer_admin', target_uuid: uuid });
+              showToast(`Primary Admin rights transferred to "${name}".`, 'success');
+              await loadOverview();
+            } catch (err) {
+              showToast(err.message, 'error');
+            }
+          }
+        });
+        return;
+      }
+
+      if (action === 'delete-host') {
+        openConfirmModal({
+          title: 'Delete Mobile App',
+          message: `Permanently delete mobile app "${name}"? This disconnects the device and deletes its invites/events.`,
+          confirmLabel: 'Delete Device',
+          icon: '🗑️',
+          onConfirm: async () => {
+            try {
+              await adminApi({ action: 'delete_client', host_uuid: uuid });
+              showToast(`Deleted "${name}".`, 'success');
+              await loadOverview();
+            } catch (err) {
+              showToast(err.message, 'error');
+            }
+          }
+        });
+        return;
+      }
+
+      if (action === 'approve-client') {
+        try {
+          await adminApi({ action: 'approve_client', client_uuid: uuid });
+          showToast(`Approved client "${name}".`, 'success');
+          await loadOverview();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+        return;
+      }
+
+      if (action === 'delete-client') {
+        openConfirmModal({
+          title: 'Revoke Client Pairing',
+          message: `Revoke and remove client "${name}" and its message history from this server?`,
+          confirmLabel: 'Revoke Client',
+          icon: '🗑️',
+          onConfirm: async () => {
+            try {
+              await adminApi({ action: 'delete_client', client_uuid: uuid });
+              showToast(`Removed client "${name}".`, 'success');
+              await loadOverview();
+            } catch (err) {
+              showToast(err.message, 'error');
+            }
+          }
+        });
+        return;
+      }
+
+      if (action === 'delete-invite') {
+        const code = btn.getAttribute('data-code');
+        openConfirmModal({
+          title: 'Delete Invite Link',
+          message: `Delete invite code "${code}"? Unused invite links using this code will stop working.`,
+          confirmLabel: 'Delete Invite',
+          icon: '🎫',
+          onConfirm: async () => {
+            try {
+              await adminApi({ action: 'delete_invite', code });
+              showToast(`Deleted invite "${code}".`, 'info');
+              await loadOverview();
+            } catch (err) {
+              showToast(err.message, 'error');
+            }
+          }
+        });
+      }
+    });
+
+    // Clients search & filter
+    document.getElementById('clients-status-filter').addEventListener('change', () => {
+      if (currentOverview) renderClientsTable(currentOverview.clients);
+    });
+    document.getElementById('clients-search').addEventListener('input', () => {
+      if (currentOverview) renderClientsTable(currentOverview.clients);
     });
 
     // Create Invite
     document.getElementById('btn-create-invite').addEventListener('click', async () => {
       const nameInput = document.getElementById('new-invite-name');
+      const hostSelect = document.getElementById('invite-host-select');
       const name = nameInput.value.trim() || 'Admin Invite';
+      const hostUuid = hostSelect.value || undefined;
       try {
-        const res = await fetch('/api/host', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${adminToken}`,
-            'X-Admin-Token': adminToken
-          },
-          body: JSON.stringify({ action: 'create_invite', name: name })
-        });
-        const data = await res.json();
-        if (res.ok && data.success) {
-          nameInput.value = '';
-          loadOverview();
-        } else {
-          alert(data.error || 'Failed to create invite.');
-        }
+        const payload = { action: 'create_invite', name };
+        if (hostUuid) payload.host_uuid = hostUuid;
+        const res = await adminApi(payload);
+        nameInput.value = '';
+        showToast(`Created invite code "${res.code}".`, 'success');
+        await loadOverview();
       } catch (err) {
-        alert('Network error while creating invite.');
+        if (err.message !== 'UNAUTHORIZED') showToast(err.message, 'error');
       }
     });
 
-    // Delete Invite
-    window.deleteInvite = async function(code) {
-      if (!confirm(`Delete invite code "${code}"?`)) return;
-      try {
-        const res = await fetch('/api/host', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${adminToken}`,
-            'X-Admin-Token': adminToken
-          },
-          body: JSON.stringify({ action: 'delete_invite', code: code })
-        });
-        const data = await res.json();
-        if (res.ok && data.success) {
-          loadOverview();
-        }
-      } catch (err) {}
-    };
-
-    window.copyInvite = function(url) {
-      navigator.clipboard.writeText(url).then(() => {
-        alert('Invite link copied to clipboard!\n' + url);
-      }).catch(() => {
-        prompt('Copy invite link:', url);
+    // Track dirty Settings inputs so 3s auto-refresh never clobbers unsaved edits
+    ['cfg-server-name', 'cfg-files-path'].forEach(id => {
+      document.getElementById(id).addEventListener('input', () => {
+        settingsDirty = true;
       });
-    };
+    });
 
-    // Refresh Buttons
-    document.getElementById('btn-refresh-hosts').addEventListener('click', loadOverview);
-    document.getElementById('btn-refresh-clients').addEventListener('click', loadOverview);
+    // Save Settings
+    document.getElementById('settings-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const statusMsg = document.getElementById('settings-status-msg');
+      const sName = document.getElementById('cfg-server-name').value.trim();
+      const fPath = document.getElementById('cfg-files-path').value.trim();
+      const newPwd = document.getElementById('cfg-new-password').value.trim();
+      const confirmPwd = document.getElementById('cfg-confirm-password').value.trim();
+
+      if (newPwd && newPwd !== confirmPwd) {
+        statusMsg.className = 'text-xs text-red-400';
+        statusMsg.textContent = 'New passwords do not match.';
+        return;
+      }
+
+      statusMsg.className = 'text-xs text-gray-400';
+      statusMsg.textContent = 'Saving...';
+
+      try {
+        const payload = {
+          action: 'admin_config',
+          server_name: sName,
+          files_storage_path: fPath
+        };
+        if (newPwd) payload.new_admin_password = newPwd;
+
+        await adminApi(payload);
+        settingsDirty = false;
+        statusMsg.className = 'text-xs text-emerald-400';
+        statusMsg.textContent = 'Configuration saved!';
+        document.getElementById('cfg-new-password').value = '';
+        document.getElementById('cfg-confirm-password').value = '';
+        showToast('Server configuration saved.', 'success');
+        setTimeout(() => { statusMsg.textContent = ''; }, 3000);
+        await loadOverview();
+      } catch (err) {
+        if (err.message !== 'UNAUTHORIZED') {
+          statusMsg.className = 'text-xs text-red-400';
+          statusMsg.textContent = err.message;
+        }
+      }
+    });
+
+    // FCM Service Account Upload inside Admin Settings
+    const saDropZone = document.getElementById('sa-drop-zone');
+    const saFileInput = document.getElementById('sa-file-input');
+    const saJsonPaste = document.getElementById('sa-json-paste');
+    const saStatusMsg = document.getElementById('sa-status-msg');
+
+    saDropZone.addEventListener('click', () => saFileInput.click());
+    saDropZone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      saDropZone.classList.add('border-cyan-400');
+    });
+    saDropZone.addEventListener('dragleave', () => {
+      saDropZone.classList.remove('border-cyan-400');
+    });
+    saDropZone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      saDropZone.classList.remove('border-cyan-400');
+      const file = e.dataTransfer.files && e.dataTransfer.files[0];
+      if (file) readSaFile(file);
+    });
+    saFileInput.addEventListener('change', () => {
+      if (saFileInput.files && saFileInput.files[0]) {
+        readSaFile(saFileInput.files[0]);
+      }
+    });
+
+    function readSaFile(file) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        saJsonPaste.value = reader.result || '';
+        uploadSaJsonText(saJsonPaste.value);
+      };
+      reader.readAsText(file);
+    }
+
+    document.getElementById('btn-upload-sa').addEventListener('click', () => {
+      uploadSaJsonText(saJsonPaste.value);
+    });
+
+    async function uploadSaJsonText(rawText) {
+      const trimmed = (rawText || '').trim();
+      if (!trimmed) {
+        saStatusMsg.className = 'text-xs text-amber-400';
+        saStatusMsg.textContent = 'Select or paste a service account JSON first.';
+        return;
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch (e) {
+        saStatusMsg.className = 'text-xs text-red-400';
+        saStatusMsg.textContent = 'Invalid JSON format.';
+        return;
+      }
+      saStatusMsg.className = 'text-xs text-gray-400';
+      saStatusMsg.textContent = 'Uploading...';
+      try {
+        const res = await adminApi({ action: 'upload_sa', service_account: parsed });
+        saJsonPaste.value = '';
+        saFileInput.value = '';
+        saStatusMsg.className = 'text-xs text-emerald-400';
+        saStatusMsg.textContent = `Configured (${res.project_id || 'OK'})`;
+        showToast('FCM service account uploaded.', 'success');
+        await loadOverview();
+      } catch (err) {
+        if (err.message !== 'UNAUTHORIZED') {
+          saStatusMsg.className = 'text-xs text-red-400';
+          saStatusMsg.textContent = err.message;
+        }
+      }
+    }
 
     function escapeHtml(str) {
-      if (!str) return '';
+      if (str === null || str === undefined) return '';
       return String(str)
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
