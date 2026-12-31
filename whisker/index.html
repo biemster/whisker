@@ -1008,11 +1008,19 @@
             }
         });
 
+        let e2eStatusInFlight = false;
+
         function startE2eStatusPolling() {
             checkE2eStatus();
             if (e2eStatusInterval) clearInterval(e2eStatusInterval);
-            e2eStatusInterval = setInterval(checkE2eStatus, 10000);
+            e2eStatusInterval = setInterval(() => {
+                if (!document.hidden) checkE2eStatus();
+            }, 10000);
         }
+
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden) checkE2eStatus();
+        });
 
         function openConnectivityModal() {
             document.getElementById('connectivityModal').classList.remove('hidden');
@@ -1121,6 +1129,8 @@
         }
 
         function checkE2eStatus() {
+            if (e2eStatusInFlight) return;
+            e2eStatusInFlight = true;
             fetch(HOME_SERVER_URL + "/api/public")
                 .then(res => res.json())
                 .then(data => {
@@ -1191,6 +1201,9 @@
                         mHost.className = "font-mono text-gray-500";
                     }
                     if (mDetail) mDetail.innerText = "Cannot reach Whisker Home Server. Check network connection.";
+                })
+                .finally(() => {
+                    e2eStatusInFlight = false;
                 });
         }
 
@@ -1214,19 +1227,17 @@
                 showView('pendingView');
                 renderConnectionSelector();
                 startClientSse();
+                startE2eStatusPolling();
             } else {
-                if (e2eStatusInterval) {
-                    clearInterval(e2eStatusInterval);
-                    e2eStatusInterval = null;
-                }
-                document.getElementById('statusDot').className = "w-2.5 h-2.5 rounded-full bg-red-500";
-                document.getElementById('statusText').innerText = "Currently Offline";
+                document.getElementById('statusDot').className = "w-2.5 h-2.5 rounded-full bg-gray-400";
+                document.getElementById('statusText').innerText = "Checking connection";
                 showView('unprovisionedView');
                 renderConnectionSelector();
                 if (sseConnection) {
                     sseConnection.close();
                     sseConnection = null;
                 }
+                startE2eStatusPolling();
             }
         }
 

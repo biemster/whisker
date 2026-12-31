@@ -162,6 +162,95 @@ class FCMManager:
             return self._cached_token
 
 
+    @staticmethod
+    def _build_notification_block(event_type=None, extra_status=None, event_id=None):
+        """Builds a zero-metadata FCM notification block for user-facing wake events.
+
+        Required for non-root microG / Doze compatibility where data-only tickles
+        may be dropped or blocked from opening network sockets during idle mode.
+        Silent control events (e.g. invites_updated, ICE candidates, hangup) stay data-only.
+        """
+        et = (event_type or "").strip().lower()
+        silent_events = {
+            "invites_updated",
+            "webrtc_ice_candidate",
+            "ice_candidate",
+            "webrtc_call_answer",
+            "call_answer",
+            "webrtc_call_hangup",
+            "call_hangup",
+            "call_declined",
+            "call_ended",
+        }
+        if et in silent_events:
+            return None, None
+
+        if et in ("call", "webrtc_call_initiate") or ("call" in et and "end" not in et and "hangup" not in et and "decline" not in et and "answer" not in et):
+            notification = {
+                "title": "Whisker Call",
+                "body": "Incoming call — tap to answer",
+            }
+            android_notif = {
+                "channel_id": "calls_channel",
+                "notification_priority": "PRIORITY_MAX",
+                "tag": f"whisker_call_{event_id or 'active'}",
+                "default_sound": True,
+                "default_vibrate_timings": True,
+            }
+            return notification, android_notif
+
+        if et in ("message", "chat_message"):
+            notification = {
+                "title": "Whisker",
+                "body": "New message — tap to view",
+            }
+            android_notif = {
+                "channel_id": "messages_channel",
+                "notification_priority": "PRIORITY_HIGH",
+                "tag": "whisker_message",
+                "default_sound": True,
+            }
+            return notification, android_notif
+
+        if et == "mobile_pairing":
+            status_val = (extra_status or "").strip().lower()
+            if status_val == "approved":
+                body = "Pairing request approved"
+            elif status_val == "rejected":
+                body = "Pairing request rejected"
+            else:
+                body = "New pairing request — tap to review"
+            return (
+                {"title": "Whisker", "body": body},
+                {
+                    "channel_id": "messages_channel",
+                    "notification_priority": "PRIORITY_HIGH",
+                    "tag": "whisker_request",
+                    "default_sound": True,
+                },
+            )
+
+        if et in ("visitor", "invite_claimed"):
+            return (
+                {"title": "Whisker", "body": "New connection request — tap to review"},
+                {
+                    "channel_id": "messages_channel",
+                    "notification_priority": "PRIORITY_HIGH",
+                    "tag": "whisker_request",
+                    "default_sound": True,
+                },
+            )
+
+        return (
+            {"title": "Whisker", "body": "New activity — tap to open"},
+            {
+                "channel_id": "messages_channel",
+                "notification_priority": "PRIORITY_HIGH",
+                "tag": "whisker_event",
+                "default_sound": True,
+            },
+        )
+
     def send_tickle_notification(self, push_token, event_id=None, event_type=None, extra_status=None, username=None, server_address=None, server_name=None):
         user_label = f" to user '{username}'" if username else ""
         if not push_token or push_token.startswith('device-push-token-') or push_token.startswith('mock-'):
@@ -205,15 +294,25 @@ class FCMManager:
             data_payload["server_name"] = str(server_name)
 
         fcm_url = f"https://fcm.googleapis.com/v1/projects/{project_id}/messages:send"
-        payload = {
-            "message": {
-                "token": push_token,
-                "data": data_payload,
-                "android": {
-                    "priority": "HIGH"
-                }
-            }
+        android_block = {
+            "priority": "HIGH"
         }
+        message_block = {
+            "token": push_token,
+            "data": data_payload,
+            "android": android_block
+        }
+
+        notification_block, android_notif_block = self._build_notification_block(
+            event_type=event_type,
+            extra_status=extra_status,
+            event_id=event_id
+        )
+        if notification_block is not None:
+            message_block["notification"] = notification_block
+            android_block["notification"] = android_notif_block
+
+        payload = {"message": message_block}
         try:
             req_data = json.dumps(payload).encode('utf-8')
             req = urllib.request.Request(

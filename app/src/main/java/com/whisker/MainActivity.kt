@@ -172,7 +172,18 @@ class MainActivity : ComponentActivity() {
 
     private fun handleCallOrChatIntent(intent: Intent?) {
         if (intent == null) return
-        
+
+        val tickleEventId = intent.getStringExtra("eventId") ?: intent.getStringExtra("id")
+        val tickleServerAddr = intent.getStringExtra("server_address")
+        if (!tickleEventId.isNullOrEmpty() || !tickleServerAddr.isNullOrEmpty()) {
+            lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                networkManager.fetchPendingEventsFromServerSuspended(
+                    tickleEventId = tickleEventId?.takeIf { it.isNotEmpty() },
+                    targetServerUrl = tickleServerAddr?.takeIf { it.isNotEmpty() }
+                )
+            }
+        }
+
         val chatUuid = intent.getStringExtra("chat_uuid")
         if (!chatUuid.isNullOrEmpty()) {
             viewModel.setActiveChatClientId(chatUuid)
