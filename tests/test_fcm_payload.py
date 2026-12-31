@@ -35,16 +35,13 @@ class TestFcmPayload(unittest.TestCase):
         self.assertTrue(ok)
         return captured["body"]["message"]
 
-    def test_call_includes_zero_metadata_notification_on_calls_channel(self):
+    def test_call_stays_data_only_high_priority_for_full_screen_intent(self):
         msg = self._capture_payload("call", event_id="evt_call_1")
         self.assertEqual(msg["android"]["priority"], "HIGH")
-        self.assertIn("notification", msg)
-        self.assertEqual(msg["android"]["notification"]["channel_id"], "calls_channel")
-        self.assertEqual(msg["android"]["notification"]["notification_priority"], "PRIORITY_MAX")
-        notif_text = f"{msg['notification']['title']} {msg['notification']['body']}"
-        self.assertNotIn("Alice", notif_text)
-        self.assertNotIn("Home Base", notif_text)
-        self.assertNotIn("evt_call_1", notif_text)
+        self.assertNotIn("notification", msg)
+        self.assertNotIn("notification", msg["android"])
+        self.assertEqual(msg["data"]["eventType"], "call")
+        self.assertEqual(msg["data"]["event"], "tickle")
 
     def test_message_includes_zero_metadata_notification_on_messages_channel(self):
         msg = self._capture_payload("message", event_id="evt_msg_1")

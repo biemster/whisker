@@ -185,19 +185,12 @@ class FCMManager:
         if et in silent_events:
             return None, None
 
+        # Incoming calls MUST stay data-only (HIGH priority) so Android/FCM invokes
+        # MyFirebaseMessagingService.onMessageReceived(), which can post a full-screen
+        # call notification (setFullScreenIntent). A notification block bypasses
+        # onMessageReceived() in background and FCM HTTP v1 has no full_screen_intent field.
         if et in ("call", "webrtc_call_initiate") or ("call" in et and "end" not in et and "hangup" not in et and "decline" not in et and "answer" not in et):
-            notification = {
-                "title": "Whisker Call",
-                "body": "Incoming call — tap to answer",
-            }
-            android_notif = {
-                "channel_id": "calls_channel",
-                "notification_priority": "PRIORITY_MAX",
-                "tag": f"whisker_call_{event_id or 'active'}",
-                "default_sound": True,
-                "default_vibrate_timings": True,
-            }
-            return notification, android_notif
+            return None, None
 
         if et in ("message", "chat_message"):
             notification = {
